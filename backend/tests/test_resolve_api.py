@@ -256,14 +256,21 @@ async def test_video_with_audio_priority():
             with patch("app.services.extractor._run_ytdlp_extract", return_value=mock_info):
                 result = await extract_media_metadata("https://www.instagram.com/reel/C8q8q0_PzZg/", base_url="http://test")
                 assert result.platform == "instagram"
-                # It must have selected prog_720 which has BOTH video and audio!
-                assert len(result.availableFormats) >= 2
-                video_format = result.availableFormats[0]
-                stream_id = video_format.mediaUrl.split("/")[-1]
-                session = _stream_sessions.get(stream_id)
-                assert session is not None
-                # Must be the URL that has audio included
-                assert session["media_url"] == "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"
+                # Every real resolution is offered, best first: 1080p (video-only, joined with the
+                # audio track) then 720p (already has audio), then the audio-only option.
+                video_formats = [f for f in result.availableFormats if f.isVideo]
+                assert [f.quality for f in video_formats] == ["1080p", "720p"]
+                assert result.availableFormats[-1].quality == "audio"
+                base = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/"
+
+                s1080 = _stream_sessions.get(video_formats[0].mediaUrl.split("/")[-1])
+                assert s1080["media_url"] == base + "ForBiggerEscapes.mp4"
+                assert s1080["audio_url"] == base + "ForBiggerFun.mp4"  # silent video gets the audio track
+
+                s720 = _stream_sessions.get(video_formats[1].mediaUrl.split("/")[-1])
+                # Must be the URL that has audio included, with nothing extra to join
+                assert s720["media_url"] == base + "ForBiggerBlazes.mp4"
+                assert s720["audio_url"] is None
 
 
 @pytest.mark.asyncio
