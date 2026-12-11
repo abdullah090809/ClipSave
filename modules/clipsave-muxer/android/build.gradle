@@ -16,3 +16,9 @@ android {
     abortOnError false
   }
 }
+
+dependencies {
+  // ShareDownloadService extends React Native's HeadlessJsTaskService. The version comes from the
+  // app's React Native Gradle plugin, the same way the other React Native libraries get it.
+  compileOnly "com.facebook.react:react-android"
+}
