@@ -63,3 +63,5 @@ backend/.pytest_cache/
 coverage/
 downloads/
 temp/
+test.mp4
+
