@@ -33,9 +33,12 @@ export function defaultPlatformQuality(quality: QualityPreference = '1080p'): Pl
   return { youtube: quality, tiktok: quality, instagram: quality, facebook: quality };
 }
 
-/** "1080p" -> 1080. Anything that is not a resolution ("audio", "best") -> 0. */
+/**
+ * "1080p" -> 1080, "1080p60" -> 1080 (YouTube's high-frame-rate options). Anything that is not a
+ * resolution ("audio", "best") -> 0.
+ */
 export function qualityHeight(quality: string | undefined | null): number {
-  const m = /^(\d{2,4})p$/i.exec((quality ?? '').trim());
+  const m = /^(\d{2,4})p(?:\d{2,3})?$/i.exec((quality ?? '').trim());
   return m ? parseInt(m[1] as string, 10) : 0;
 }
 

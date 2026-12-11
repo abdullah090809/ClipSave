@@ -19,6 +19,8 @@ describe('qualityPreference', () => {
   test('qualityHeight reads resolutions and ignores everything else', () => {
     expect(qualityHeight('1080p')).toBe(1080);
     expect(qualityHeight('576p')).toBe(576);
+    expect(qualityHeight('1080p60')).toBe(1080);
+    expect(qualityHeight('2160p')).toBe(2160);
     expect(qualityHeight('audio')).toBe(0);
     expect(qualityHeight('best')).toBe(0);
     expect(qualityHeight(undefined)).toBe(0);
@@ -79,5 +81,17 @@ describe('qualityPreference', () => {
     expect(isQualityPreference('best')).toBe(true);
     expect(isQualityPreference('4k')).toBe(false);
     expect(isQualityPreference(720)).toBe(false);
+  });
+  test('"best" takes a resolution above 1080p when the video has one', () => {
+    const fourK = [video('2160p'), video('1440p'), video('1080p'), video('720p'), AUDIO];
+    expect(pickFormatForPreference(fourK, 'best')?.quality).toBe('2160p');
+    expect(pickFormatForPreference(fourK, '1080p')?.quality).toBe('1080p');
+  });
+
+  test('YouTube 60fps options count at their resolution', () => {
+    const yt = [video('1080p60'), video('720p'), video('720p60'), AUDIO];
+    expect(pickFormatForPreference(yt, 'best')?.quality).toBe('1080p60');
+    expect(pickFormatForPreference(yt, '1080p')?.quality).toBe('1080p60');
+    expect(pickFormatForPreference(yt, '720p')?.quality).toBe('720p');
   });
 });

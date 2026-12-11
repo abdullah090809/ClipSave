@@ -88,9 +88,11 @@ export interface HistoryItem {
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
-export type ColorPalette = 'warm_light' | 'midnight' | 'sage';
+export type ColorPalette = 'warm_light' | 'midnight' | 'sage' | 'ocean' | 'plum' | 'mocha' | 'frost' | 'oled';
 
-export type AccentColor = 'coral' | 'blue' | 'violet' | 'green' | 'amber';
+export type AccentColor =
+  | 'coral' | 'blue' | 'violet' | 'green' | 'amber'
+  | 'teal' | 'sky' | 'indigo' | 'pink' | 'orange';
 
 export type StartupAnimationMode = 'off' | 'subtle' | 'standard';
 

@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppSettings, PlatformQualitySettings, ShareMode } from '../types';
 import { defaultPlatformQuality, isQualityPreference, QUICK_PLATFORMS } from '../utils/qualityPreference';
+import { isAccentColor, isColorPalette } from '../theme/colors';
 
 const SETTINGS_KEY = '@clipsave_settings_v1';
 
@@ -78,8 +79,9 @@ export const getSettings = async (): Promise<AppSettings> => {
       platformQuality: migratePlatformQuality(parsed),
       shareMode: (parsed.shareMode === 'open' ? 'open' : 'background') as ShareMode,
       startupAnimation: migratedStartupAnimation,
-      palette: parsed.palette || defaultSettings.palette,
-      accentColor: parsed.accentColor || defaultSettings.accentColor,
+      // Unknown values (e.g. a palette removed in a later version) fall back to the defaults.
+      palette: isColorPalette(parsed.palette) ? parsed.palette : defaultSettings.palette,
+      accentColor: isAccentColor(parsed.accentColor) ? parsed.accentColor : defaultSettings.accentColor,
     };
 
     // Self-healing migration: if the stored URL is a local address or an expired ngrok tunnel,

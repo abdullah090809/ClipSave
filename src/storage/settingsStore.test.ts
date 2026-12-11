@@ -126,4 +126,17 @@ describe('settingsStore - per-platform quality and share mode', () => {
     expect(settings.platformQuality).toEqual({ youtube: '1080p', tiktok: '360p', instagram: '1080p', facebook: 'audio' });
     expect(settings.shareMode).toBe('open');
   });
+  test('new palettes and accents persist; unknown ones fall back to the defaults', async () => {
+    const saved = await saveSettings({ palette: 'ocean', accentColor: 'teal' });
+    expect(saved.palette).toBe('ocean');
+    expect((await getSettings()).accentColor).toBe('teal');
+
+    await AsyncStorage.setItem(
+      '@clipsave_settings_v1',
+      JSON.stringify({ palette: 'neon', accentColor: 'lime' }),
+    );
+    const fallback = await getSettings();
+    expect(fallback.palette).toBe('warm_light');
+    expect(fallback.accentColor).toBe('coral');
+  });
 });

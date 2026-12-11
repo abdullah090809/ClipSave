@@ -27,7 +27,7 @@ import { QUALITY_CHOICES, QUICK_PLATFORMS } from '../../src/utils/qualityPrefere
 import { clearHistoryAndFiles, getHistory } from '../../src/storage/historyStore';
 import { formatBytes } from '../../src/utils/formatters';
 import { AppSettings, QuickPlatform, QualityPreference, ThemeMode, ColorPalette, AccentColor, StartupAnimationMode } from '../../src/types';
-import { ACCENT_PRESETS, PALETTE_PRESETS } from '../../src/theme/colors';
+import { ACCENT_KEYS, ACCENT_PRESETS, PALETTE_KEYS, PALETTE_PRESETS, getThemeColors } from '../../src/theme/colors';
 import { TabHeader } from '../../src/components/TabHeader';
 import { AccordionRow } from '../../src/components/AccordionRow';
 import { BottomSheetMenu, SheetAction } from '../../src/components/BottomSheetMenu';
@@ -36,6 +36,7 @@ import { ConfirmDialog } from '../../src/components/ConfirmDialog';
 export default function SettingsScreen() {
   const {
     colors,
+    isDark,
     themeMode,
     setThemeMode,
     palette,
@@ -258,10 +259,12 @@ export default function SettingsScreen() {
             >
               Color Palette
             </Text>
-            <View style={styles.paletteRow}>
-              {(['warm_light', 'midnight', 'sage'] as ColorPalette[]).map((pKey) => {
+            <View style={styles.paletteGrid}>
+              {PALETTE_KEYS.map((pKey) => {
                 const isSelected = palette === pKey;
                 const pInfo = PALETTE_PRESETS[pKey];
+                // Preview in the current light/dark mode and accent, so it shows what you will get.
+                const p = getThemeColors(isDark, pKey, accentColor);
                 return (
                   <Pressable
                     key={pKey}
@@ -277,18 +280,38 @@ export default function SettingsScreen() {
                     accessibilityRole="button"
                     accessibilityState={{ selected: isSelected }}
                     accessibilityLabel={`Color palette: ${pInfo.name}`}
+                    accessibilityHint={pInfo.description}
                   >
-                    <Text
+                    <View
                       style={[
-                        typography.labelMedium,
-                        {
-                          color: isSelected ? colors.primary : colors.textPrimary,
-                          fontWeight: isSelected ? '700' : '600',
-                        },
+                        styles.palettePreview,
+                        { backgroundColor: p.background, borderColor: p.surfaceBorder },
                       ]}
                     >
-                      {pInfo.name}
-                    </Text>
+                      <View style={[styles.palettePreviewCard, { backgroundColor: p.surfaceContainerHigh }]}>
+                        <View style={[styles.palettePreviewLine, { backgroundColor: p.textPrimary, width: '70%' }]} />
+                        <View style={[styles.palettePreviewLine, { backgroundColor: p.textMuted, width: '45%' }]} />
+                      </View>
+                      <View style={[styles.palettePreviewButton, { backgroundColor: p.primary }]} />
+                    </View>
+                    <View style={styles.paletteLabelRow}>
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          typography.labelMedium,
+                          {
+                            flexShrink: 1,
+                            color: isSelected ? colors.primary : colors.textPrimary,
+                            fontWeight: isSelected ? '700' : '600',
+                          },
+                        ]}
+                      >
+                        {pInfo.name}
+                      </Text>
+                      {isSelected && (
+                        <Ionicons name="checkmark-circle" size={16} color={colors.primary} style={{ marginLeft: 4 }} />
+                      )}
+                    </View>
                   </Pressable>
                 );
               })}
@@ -304,7 +327,7 @@ export default function SettingsScreen() {
               Accent Color
             </Text>
             <View style={styles.swatchesRow}>
-              {(Object.keys(ACCENT_PRESETS) as AccentColor[]).map((aKey) => {
+              {ACCENT_KEYS.map((aKey) => {
                 const aPreset = ACCENT_PRESETS[aKey];
                 const isSelected = accentColor === aKey;
                 return (
@@ -1008,21 +1031,55 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     minHeight: 36,
   },
-  paletteRow: {
+  paletteGrid: {
     flexDirection: 'row',
-    gap: spacing.sm,
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: spacing.sm,
   },
   paletteCard: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 6,
+    width: '48.5%',
+    padding: spacing.xs,
     borderRadius: borderRadius.md,
     borderWidth: 1,
-    minHeight: 36,
+    overflow: 'hidden',
+  },
+  palettePreview: {
+    height: 52,
+    borderRadius: borderRadius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 6,
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 6,
+  },
+  palettePreviewCard: {
+    flex: 1,
+    alignSelf: 'stretch',
+    borderRadius: 5,
+    paddingHorizontal: 6,
+    justifyContent: 'center',
+    gap: 4,
+  },
+  palettePreviewLine: {
+    height: 4,
+    borderRadius: 2,
+  },
+  palettePreviewButton: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+  },
+  paletteLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 2,
+    paddingTop: 6,
+    paddingBottom: 2,
   },
   swatchesRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: spacing.md,
     alignItems: 'center',
     paddingVertical: spacing.xs,

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Animated, StyleSheet } from 'react-native';
 import { Stack, SplashScreen } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -8,17 +9,23 @@ import { cleanOrphanedTempFiles, ensureMediaLibraryPermissions } from '../src/se
 import { getSettings } from '../src/storage/settingsStore';
 import { checkAndWarmBackend } from '../src/services/apiClient';
 import { syncShareMode } from '../src/services/shareIntent';
-import { LaunchAnimation } from '../src/components/LaunchAnimation';
+import { LaunchAnimation, shouldShowLaunchScreen } from '../src/components/LaunchAnimation';
+import { useReducedMotion } from '../src/theme/motion';
 
 import { StartupAnimationMode } from '../src/types';
 
-// Hold native splash screen until theme and initial settings are fully hydrated
+// Keep the system splash (if the splash module is installed) until the launch screen has drawn its first frame.
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
 function RootNavigation() {
   const { isDark, colors, isThemeReady } = useTheme();
   const [appReady, setAppReady] = useState(false);
   const [startupAnimation, setStartupAnimation] = useState<StartupAnimationMode>('standard');
+  // Decided once, in the first render: the launch screen covers the app from its very first frame,
+  // so the app is never seen before the animation.
+  const [showLaunch, setShowLaunch] = useState(() => shouldShowLaunchScreen());
+  const reveal = useRef(new Animated.Value(showLaunch ? 0 : 1)).current;
+  const reduceMotion = useReducedMotion();
 
   useEffect(() => {
     async function initialize() {
@@ -47,40 +54,62 @@ function RootNavigation() {
     initialize();
   }, []);
 
-  const handleAnimationFinish = () => {
+  const hideSystemSplash = () => {
     SplashScreen.hideAsync().catch(() => {});
   };
 
-  // If startup animation is off, reveal app immediately once theme & initial state are hydrated
+  // No launch screen (the app was reopened while still in memory): nothing to wait for.
   useEffect(() => {
-    if (appReady && isThemeReady && startupAnimation === 'off') {
-      SplashScreen.hideAsync().catch(() => {});
-    }
-  }, [appReady, isThemeReady, startupAnimation]);
+    if (!showLaunch) hideSystemSplash();
+  }, [showLaunch]);
 
   return (
     <>
-      <StatusBar style={isDark ? 'light' : 'dark'} />
-      <Stack
-        screenOptions={{
-          headerShown: false,
-          contentStyle: { backgroundColor: colors.background },
-          animation: 'slide_from_right',
-        }}
+      <StatusBar style={showLaunch || isDark ? 'light' : 'dark'} />
+      <Animated.View
+        style={[
+          styles.app,
+          { backgroundColor: colors.background },
+          showLaunch && !reduceMotion
+            ? {
+                transform: [
+                  { scale: reveal.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) },
+                  { translateY: reveal.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }) },
+                ],
+              }
+            : null,
+        ]}
       >
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="about" options={{ headerShown: false, gestureEnabled: true }} />
-      </Stack>
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            contentStyle: { backgroundColor: colors.background },
+            animation: 'slide_from_right',
+          }}
+        >
+          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="about" options={{ headerShown: false, gestureEnabled: true }} />
+        </Stack>
+      </Animated.View>
 
-      {appReady && isThemeReady && startupAnimation !== 'off' && (
+      {showLaunch && (
         <LaunchAnimation
+          ready={appReady && isThemeReady}
           mode={startupAnimation}
-          onFinish={handleAnimationFinish}
+          reveal={reveal}
+          onFirstFrame={hideSystemSplash}
+          onFinish={() => setShowLaunch(false)}
         />
       )}
     </>
   );
 }
+
+const styles = StyleSheet.create({
+  app: {
+    flex: 1,
+  },
+});
 
 export default function RootLayout() {
   return (
