@@ -7,6 +7,8 @@ import { requireNativeModule } from 'expo';
  */
 interface ClipSaveShareNative {
   getInitialSharedText(): string | null;
+  /** Tells the Android share receiver what to do with shared links. Missing in older builds. */
+  setShareMode?(mode: string): void;
   addListener(eventName: 'onSharedText', listener: (event: { text?: string }) => void): { remove(): void };
 }
 
@@ -63,5 +65,14 @@ export function subscribeToSharedUrls(onUrl: (url: string) => void): () => void 
     };
   } catch {
     return () => {};
+  }
+}
+
+/** Passes the "download in the background / open the app" choice to the Android share receiver. */
+export function syncShareMode(mode: 'background' | 'open'): void {
+  try {
+    getNative()?.setShareMode?.(mode);
+  } catch {
+    // older build without the share receiver: nothing to tell
   }
 }

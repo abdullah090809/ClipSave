@@ -98,3 +98,32 @@ describe('settingsStore', () => {
     expect(fresh.accentColor).toBe('blue');
   });
 });
+
+describe('settingsStore - per-platform quality and share mode', () => {
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    await AsyncStorage.clear();
+  });
+
+  test('defaults: every platform 1080p, shared links download in the background', async () => {
+    const settings = await getSettings();
+    expect(settings.platformQuality).toEqual({ youtube: '1080p', tiktok: '1080p', instagram: '1080p', facebook: '1080p' });
+    expect(settings.shareMode).toBe('background');
+  });
+
+  test('older saved settings carry their single quality over to every platform', async () => {
+    await AsyncStorage.setItem('@clipsave_settings_v1', JSON.stringify({ defaultQuality: '720p' }));
+    const settings = await getSettings();
+    expect(settings.platformQuality).toEqual({ youtube: '720p', tiktok: '720p', instagram: '720p', facebook: '720p' });
+  });
+
+  test('saved per-platform choices are kept; invalid values are ignored', async () => {
+    await AsyncStorage.setItem(
+      '@clipsave_settings_v1',
+      JSON.stringify({ platformQuality: { tiktok: '360p', youtube: 'ultra', facebook: 'audio' }, shareMode: 'open' })
+    );
+    const settings = await getSettings();
+    expect(settings.platformQuality).toEqual({ youtube: '1080p', tiktok: '360p', instagram: '1080p', facebook: 'audio' });
+    expect(settings.shareMode).toBe('open');
+  });
+});

@@ -22,6 +22,19 @@ class ClipSaveShareModule : Module() {
       readSharedText(appContext.currentActivity?.intent)
     }
 
+    // "background": shared links download without opening the app. "open": shared links open ClipSave.
+    // Stored natively because the share receiver runs before any JavaScript does.
+    Function("setShareMode") { mode: String ->
+      val context = appContext.reactContext
+      if (context != null) {
+        val value = if (mode == SharePrefs.MODE_OPEN) SharePrefs.MODE_OPEN else SharePrefs.MODE_BACKGROUND
+        context.getSharedPreferences(SharePrefs.FILE, android.content.Context.MODE_PRIVATE)
+          .edit()
+          .putString(SharePrefs.KEY_MODE, value)
+          .apply()
+      }
+    }
+
     OnNewIntent { intent ->
       val text = readSharedText(intent)
       if (text != null) {

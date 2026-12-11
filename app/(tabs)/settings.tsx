@@ -22,9 +22,11 @@ import {
   SNAPDEPLOY_BACKEND_URL,
 } from '../../src/storage/settingsStore';
 import { cleanOrphanedTempFiles } from '../../src/services/mediaManager';
+import { syncShareMode } from '../../src/services/shareIntent';
+import { QUALITY_CHOICES, QUICK_PLATFORMS } from '../../src/utils/qualityPreference';
 import { clearHistoryAndFiles, getHistory } from '../../src/storage/historyStore';
 import { formatBytes } from '../../src/utils/formatters';
-import { AppSettings, ThemeMode, ColorPalette, AccentColor, StartupAnimationMode } from '../../src/types';
+import { AppSettings, QuickPlatform, QualityPreference, ThemeMode, ColorPalette, AccentColor, StartupAnimationMode } from '../../src/types';
 import { ACCENT_PRESETS, PALETTE_PRESETS } from '../../src/theme/colors';
 import { TabHeader } from '../../src/components/TabHeader';
 import { AccordionRow } from '../../src/components/AccordionRow';
@@ -120,6 +122,7 @@ export default function SettingsScreen() {
   const updateSetting = useCallback(async (patch: Partial<AppSettings>) => {
     const updated = await saveSettings(patch);
     setSettings(updated);
+    if (patch.shareMode) syncShareMode(patch.shareMode);
   }, []);
 
   const handleThemeModeSelect = (mode: ThemeMode) => {
@@ -381,53 +384,83 @@ export default function SettingsScreen() {
           icon="download-outline"
         >
           <View style={styles.sectionBody}>
-            {/* Preferred Quality Selector */}
+            {/* Shared links: download in the background, or open the app */}
+            <View style={styles.settingRow}>
+              <View style={styles.settingTextCol}>
+                <Text style={[typography.bodyMedium, { color: colors.textPrimary, fontWeight: '600' }]}>
+                  Download shared links in the background
+                </Text>
+                <Text style={[typography.caption, { color: colors.textMuted }]}>
+                  Share a video link to ClipSave from YouTube, TikTok, Instagram or Facebook and it downloads without
+                  opening the app. Turn off to open ClipSave with the link instead.
+                </Text>
+              </View>
+              <Switch
+                value={settings.shareMode === 'background'}
+                onValueChange={(val) => updateSetting({ shareMode: val ? 'background' : 'open' })}
+                trackColor={{ false: colors.surfaceContainerHigh, true: colors.primary }}
+                thumbColor="#FFFFFF"
+              />
+            </View>
+
+            <View style={[styles.rowDivider, { backgroundColor: colors.outlineVariant }]} />
+
+            {/* Quality for each platform */}
             <View style={styles.settingTextCol}>
               <Text style={[typography.bodyMedium, { color: colors.textPrimary, fontWeight: '600' }]}>
-                Preferred Download Quality
+                Download quality
               </Text>
               <Text style={[typography.caption, { color: colors.textMuted }]}>
-                Default format selected when resolving video links
+                Pick one for each platform. If a video does not have it, ClipSave uses the next best quality below it.
               </Text>
             </View>
-            <View style={styles.qualityPillRow}>
-              {[
-                { id: '1080p', label: '1080p HD' },
-                { id: '720p', label: '720p HD' },
-                { id: '360p', label: '360p SD' },
-                { id: 'audio', label: 'Audio (MP3)' },
-              ].map((q) => {
-                const isSelected = (settings.defaultQuality || '1080p') === q.id;
-                return (
-                  <Pressable
-                    key={q.id}
-                    onPress={() => updateSetting({ defaultQuality: q.id })}
-                    style={[
-                      styles.qualityPill,
-                      {
-                        backgroundColor: isSelected ? colors.primary : colors.surfaceContainerHigh,
-                        borderColor: isSelected ? colors.primary : colors.outlineVariant,
-                      },
-                    ]}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: isSelected }}
-                    accessibilityLabel={`Preferred quality: ${q.label}`}
-                  >
-                    <Text
-                      style={[
-                        typography.labelMedium,
-                        {
-                          color: isSelected ? colors.onPrimary : colors.textPrimary,
-                          fontWeight: isSelected ? '700' : '500',
-                        },
-                      ]}
-                    >
-                      {q.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+            {QUICK_PLATFORMS.map((platform) => (
+              <View key={platform.id} style={{ marginTop: spacing.sm }}>
+                <Text style={[typography.labelMedium, { color: colors.textPrimary, fontWeight: '600' }]}>
+                  {platform.label}
+                </Text>
+                <View style={styles.qualityPillRow}>
+                  {QUALITY_CHOICES.map((q) => {
+                    const isSelected = settings.platformQuality?.[platform.id as QuickPlatform] === q.id;
+                    return (
+                      <Pressable
+                        key={q.id}
+                        onPress={() =>
+                          updateSetting({
+                            platformQuality: {
+                              ...settings.platformQuality,
+                              [platform.id]: q.id as QualityPreference,
+                            },
+                          })
+                        }
+                        style={[
+                          styles.qualityPill,
+                          {
+                            backgroundColor: isSelected ? colors.primary : colors.surfaceContainerHigh,
+                            borderColor: isSelected ? colors.primary : colors.outlineVariant,
+                          },
+                        ]}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: isSelected }}
+                        accessibilityLabel={`${platform.label} quality: ${q.label}`}
+                      >
+                        <Text
+                          style={[
+                            typography.labelMedium,
+                            {
+                              color: isSelected ? colors.onPrimary : colors.textPrimary,
+                              fontWeight: isSelected ? '700' : '500',
+                            },
+                          ]}
+                        >
+                          {q.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ))}
 
             <View style={[styles.rowDivider, { backgroundColor: colors.outlineVariant }]} />
 
@@ -914,6 +947,7 @@ export default function SettingsScreen() {
           setShowResetDialog(false);
           await saveSettings(defaultSettings);
           setSettings(defaultSettings);
+          syncShareMode(defaultSettings.shareMode);
           setThemeMode(defaultSettings.themeMode);
           setPalette(defaultSettings.palette);
           setAccentColor(defaultSettings.accentColor);

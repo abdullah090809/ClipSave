@@ -96,12 +96,30 @@ export type StartupAnimationMode = 'off' | 'subtle' | 'standard';
 
 export type DefaultQualityPreference = '1080p' | '720p' | '360p' | 'audio';
 
+/**
+ * What quality to download for a platform. A number means "this quality, or the next best one
+ * below it if the video does not have it"; 'best' takes the highest available.
+ */
+export type QualityPreference = 'best' | '1080p' | '720p' | '480p' | '360p' | 'audio';
+
+/** Platforms that get their own quality setting. */
+export type QuickPlatform = 'youtube' | 'tiktok' | 'instagram' | 'facebook';
+
+export type PlatformQualitySettings = Record<QuickPlatform, QualityPreference>;
+
+/** What happens when a link is shared to ClipSave from another app (Android). */
+export type ShareMode = 'background' | 'open';
+
 export interface AppSettings {
   themeMode: ThemeMode;
   palette: ColorPalette;
   accentColor: AccentColor;
   startupAnimation: StartupAnimationMode;
   defaultQuality?: DefaultQualityPreference | string | undefined;
+  /** Preferred quality per platform. Used for shared links and for the Get video screen. */
+  platformQuality: PlatformQualitySettings;
+  /** 'background': shared links download without opening ClipSave. 'open': open the app with the link. */
+  shareMode: ShareMode;
   autoDownloadOnResolve: boolean;
   saveToGallery: boolean;
   wifiOnly: boolean;

@@ -82,6 +82,11 @@ export const loadQueueFromStorage = async (): Promise<DownloadJob[]> => {
   if (loadQueuePromise) {
     return loadQueuePromise;
   }
+  // Already loaded in this process (for example by a background download started from the share
+  // sheet). Loading again would mark downloads that are running right now as interrupted.
+  if (isLoaded) {
+    return [...memoryJobs];
+  }
   loadQueuePromise = (async () => {
     try {
       const raw = await AsyncStorage.getItem(QUEUE_KEY);
@@ -114,6 +119,9 @@ export const loadQueueFromStorage = async (): Promise<DownloadJob[]> => {
 };
 
 export const getQueue = (): DownloadJob[] => [...memoryJobs];
+
+/** True once the saved queue has been read in this process. */
+export const isQueueLoaded = (): boolean => isLoaded;
 
 export const addJobToQueue = (job: DownloadJob): void => {
   const existingIdx = memoryJobs.findIndex((j) => j.id === job.id);

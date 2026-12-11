@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AppSettings } from '../types';
+import { AppSettings, PlatformQualitySettings, ShareMode } from '../types';
+import { defaultPlatformQuality, isQualityPreference, QUICK_PLATFORMS } from '../utils/qualityPreference';
 
 const SETTINGS_KEY = '@clipsave_settings_v1';
 
@@ -25,6 +26,8 @@ export const defaultSettings: AppSettings = {
   accentColor: 'coral',
   startupAnimation: 'standard',
   defaultQuality: '1080p',
+  platformQuality: defaultPlatformQuality('1080p'),
+  shareMode: 'background',
   autoDownloadOnResolve: false,
   saveToGallery: true,
   wifiOnly: false,
@@ -39,6 +42,22 @@ let memoryCache: AppSettings = { ...defaultSettings };
 export const getCachedSettings = (): AppSettings => {
   return memoryCache;
 };
+
+/**
+ * Per-platform quality. Settings saved before this existed only have the single "default quality",
+ * so every platform starts from that and keeps whatever the person chose before.
+ */
+function migratePlatformQuality(parsed: any): PlatformQualitySettings {
+  const legacy = isQualityPreference(parsed?.defaultQuality) ? parsed.defaultQuality : '1080p';
+  const result = defaultPlatformQuality(legacy);
+  const stored = parsed?.platformQuality;
+  if (stored && typeof stored === 'object') {
+    for (const { id } of QUICK_PLATFORMS) {
+      if (isQualityPreference(stored[id])) result[id] = stored[id];
+    }
+  }
+  return result;
+}
 
 export const getSettings = async (): Promise<AppSettings> => {
   try {
@@ -56,6 +75,8 @@ export const getSettings = async (): Promise<AppSettings> => {
     const settings: AppSettings = {
       ...defaultSettings,
       ...parsed,
+      platformQuality: migratePlatformQuality(parsed),
+      shareMode: (parsed.shareMode === 'open' ? 'open' : 'background') as ShareMode,
       startupAnimation: migratedStartupAnimation,
       palette: parsed.palette || defaultSettings.palette,
       accentColor: parsed.accentColor || defaultSettings.accentColor,

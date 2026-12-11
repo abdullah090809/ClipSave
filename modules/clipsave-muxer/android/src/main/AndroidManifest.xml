@@ -1,2 +1,23 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- "ClipSave" in other apps' share sheets. No screen: starts the background download and closes. -->
+    <activity
+      android:name="expo.modules.clipsavemuxer.ShareReceiverActivity"
+      android:exported="true"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar"
+      android:excludeFromRecents="true"
+      android:noHistory="true">
+      <intent-filter>
+        <action android:name="android.intent.action.SEND" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="text/plain" />
+      </intent-filter>
+    </activity>
+
+    <!-- Keeps the download running while ClipSave is closed. -->
+    <service
+      android:name="expo.modules.clipsavemuxer.ShareDownloadService"
+      android:exported="false"
+      android:foregroundServiceType="dataSync" />
+  </application>
 </manifest>

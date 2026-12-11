@@ -149,6 +149,25 @@ export async function notifyDownloadCompleted(jobId: string, title: string): Pro
   }
 }
 
+/** Tells the person a download they started from the share sheet could not be done (there is no screen to show it on). */
+export async function notifyQuickDownloadFailed(message: string): Promise<void> {
+  await ensureNotificationChannel();
+  try {
+    await Notifications.scheduleNotificationAsync({
+      identifier: `quick_failed_${Date.now()}`,
+      content: {
+        title: "ClipSave — Couldn't download",
+        body: message.substring(0, 160),
+        categoryIdentifier: 'downloads',
+        sound: false,
+      },
+      trigger: null,
+    });
+  } catch {
+    // Ignore notification failures
+  }
+}
+
 export async function dismissDownloadNotification(jobId: string): Promise<void> {
   lastNotificationUpdate.delete(jobId);
   activeDownloadsCount = Math.max(0, activeDownloadsCount - 1);

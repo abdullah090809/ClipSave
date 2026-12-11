@@ -7,6 +7,7 @@ import { loadQueueFromStorage } from '../src/storage/queueStore';
 import { cleanOrphanedTempFiles, ensureMediaLibraryPermissions } from '../src/services/mediaManager';
 import { getSettings } from '../src/storage/settingsStore';
 import { checkAndWarmBackend } from '../src/services/apiClient';
+import { syncShareMode } from '../src/services/shareIntent';
 import { LaunchAnimation } from '../src/components/LaunchAnimation';
 
 import { StartupAnimationMode } from '../src/types';
@@ -36,6 +37,7 @@ function RootNavigation() {
         const mode: StartupAnimationMode =
           settings.startupAnimation || (settings.enableLaunchAnimation !== false ? 'standard' : 'off');
         setStartupAnimation(mode);
+        syncShareMode(settings.shareMode);
       } catch {
         // Fallback safely
       } finally {

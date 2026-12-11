@@ -27,6 +27,7 @@ import { ensureMediaLibraryPermissions } from '../../src/services/mediaManager';
 import { formatBytes, formatDuration } from '../../src/utils/formatters';
 import { ResolvedMedia, MediaFormatOption, ResolveError } from '../../src/types';
 import { getSettings } from '../../src/storage/settingsStore';
+import { pickFormatForPreference, preferredQualityFor } from '../../src/utils/qualityPreference';
 import { BottomSheetMenu, SheetAction } from '../../src/components/BottomSheetMenu';
 import { TabHeader } from '../../src/components/TabHeader';
 import { ConfirmDialog } from '../../src/components/ConfirmDialog';
@@ -267,9 +268,10 @@ export default function HomeScreen() {
 
       // Select default format based on user setting
       const settings = await getSettings();
-      const preferred = settings.defaultQuality || '1080p';
-      const available = media.availableFormats || [];
-      const match = available.find((f) => f.quality === preferred || f.id === preferred) || available[0] || null;
+      const match = pickFormatForPreference(
+        media.availableFormats,
+        preferredQualityFor(settings, media.platform || validation.platform),
+      );
       setSelectedFormat(match);
 
       setClipboardDetectedUrl(null);
