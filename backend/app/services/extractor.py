@@ -349,6 +349,88 @@ class ExtractionError(Exception):
         self.status_code = status_code
 
 
+_STANDARD_HEIGHTS = (2160, 1440, 1080, 720, 576, 540, 480, 360, 240, 144)
+
+
+def _format_resolution(f: Dict[str, Any]) -> int:
+    """Resolution of a yt-dlp format in the usual "NNNp" sense (0 if unknown).
+
+    Uses the shorter side, so a vertical 1080x1920 TikTok/Reel is "1080p" and a
+    landscape 1920x1080 video is also "1080p". Sizes within ~6% of a standard
+    step snap to it (e.g. 1078 -> 1080); anything else keeps its real number
+    (e.g. 576, 540), so we never claim a resolution the file does not have.
+    """
+    sides = [int(v) for v in (f.get("width"), f.get("height")) if isinstance(v, (int, float)) and v]
+    if not sides:
+        return 0
+    short = min(sides)
+    for std in _STANDARD_HEIGHTS:
+        if abs(short - std) <= std * 0.06:
+            return std
+    return short
+
+
+def _tier_height(quality_key: str) -> int:
+    m = re.match(r"(\d+)p$", quality_key or "")
+    return int(m.group(1)) if m else 0
+
+
+def _is_watermarked(f: Dict[str, Any]) -> bool:
+    note = str(f.get("format_note") or "").lower()
+    fid = str(f.get("format_id") or "").lower()
+    return "watermark" in note or fid == "download"
+
+
+def _codec_rank(f: Dict[str, Any]) -> int:
+    """Prefer H.264 (plays everywhere, gallery-friendly) over HEVC/other codecs."""
+    vc = str(f.get("vcodec") or "").lower()
+    if vc.startswith(("avc", "h264")):
+        return 2
+    if vc.startswith(("hev", "hvc", "h265", "bytevc1")):
+        return 0
+    return 1
+
+
+def _pick_video_tiers(
+    formats: List[Dict[str, Any]],
+    is_direct_stream,
+    max_tiers: int = 4,
+) -> List[Any]:
+    """Group a site's video formats by real resolution and keep the best one of each.
+
+    Returns [(quality_key, format_dict), ...] sorted from highest to lowest, e.g.
+    [("1080p", {...}), ("720p", {...}), ("540p", {...})]. Formats without size info
+    are skipped (the caller falls back to a single "best" option).
+    """
+    candidates = [
+        f for f in formats
+        if f.get("url") and f.get("vcodec") != "none" and is_direct_stream(f) and _format_resolution(f) > 0
+    ]
+    if not candidates:
+        return []
+
+    # Drop watermarked copies when a clean one exists.
+    clean = [f for f in candidates if not _is_watermarked(f)]
+    if clean:
+        candidates = clean
+
+    by_res: Dict[int, Any] = {}
+    for f in candidates:
+        res = _format_resolution(f)
+        score = (
+            1 if f.get("acodec") not in (None, "none") else 0,  # already has sound: no merge needed
+            _codec_rank(f),
+            1 if f.get("ext") == "mp4" else 0,
+            f.get("tbr") or 0,
+        )
+        cur = by_res.get(res)
+        if cur is None or score > cur[0]:
+            by_res[res] = (score, f)
+
+    ordered = sorted(by_res.items(), key=lambda kv: kv[0], reverse=True)[:max_tiers]
+    return [(f"{res}p", entry[1]) for res, entry in ordered]
+
+
 def _run_ytdlp_extract(url: str) -> Dict[str, Any]:
     """
     Executes yt-dlp extraction synchronously in thread pool.
@@ -940,80 +1022,105 @@ async def extract_media_metadata(url: str, base_url: Optional[str] = None) -> Re
                 )
             )
     else:
-        selected_format: Optional[Dict[str, Any]] = None
-        for f in reversed(formats):
-            if (
-                f.get("url")
-                and _is_direct_stream(f)
-                and f.get("vcodec") != "none"
-                and f.get("acodec") != "none"
-            ):
-                selected_format = f
-                break
+        # TikTok / Instagram / Facebook / other sites: offer every real resolution the site
+        # gives us, labelled with its true height (not a fixed "1080p").
+        picked = _pick_video_tiers(formats, _is_direct_stream)
 
-        if not selected_format:
+        if not picked:
+            # No height information at all: keep the old best-effort pick, but call it
+            # "Best available" rather than claiming a resolution we don't know.
+            legacy: Optional[Dict[str, Any]] = None
             for f in reversed(formats):
-                if f.get("url") and _is_direct_stream(f) and f.get("vcodec") != "none":
-                    selected_format = f
+                if (
+                    f.get("url")
+                    and _is_direct_stream(f)
+                    and f.get("vcodec") != "none"
+                    and f.get("acodec") != "none"
+                ):
+                    legacy = f
                     break
+            if not legacy:
+                for f in reversed(formats):
+                    if f.get("url") and _is_direct_stream(f) and f.get("vcodec") != "none":
+                        legacy = f
+                        break
+            if not legacy and formats:
+                legacy = formats[-1]
+            picked = [("best", legacy or {"url": info.get("url")})]
 
-        if not selected_format and formats:
-            selected_format = formats[-1]
+        media_url = None
+        filesize = None
+        needs_audio_mux = False
 
-        media_url = selected_format.get("url") if selected_format else info.get("url")
-        filesize = (selected_format.get("filesize") or selected_format.get("filesize_approx")) if selected_format else None
-        if not filesize and duration_sec > 0:
-            tbr = (selected_format.get("tbr") or selected_format.get("vbr")) if selected_format else None
-            if tbr and tbr > 0:
-                filesize = int((tbr * 1000 / 8) * duration_sec)
+        for quality_key, sel in picked:
+            t_url = sel.get("url")
+            if not t_url:
+                continue
+            t_filesize = sel.get("filesize") or sel.get("filesize_approx")
+            if not t_filesize and duration_sec > 0:
+                t_tbr = sel.get("tbr") or sel.get("vbr")
+                if t_tbr and t_tbr > 0:
+                    t_filesize = int((t_tbr * 1000 / 8) * duration_sec)
+                else:
+                    t_filesize = int(duration_sec * 250_000)
+
+            t_mux = bool(sel.get("acodec") == "none" and audio_url)
+            t_audio_url = audio_url if t_mux else None
+            t_total = (
+                (t_filesize or 0) + (audio_size or 0)
+                if (t_mux and t_filesize and audio_size)
+                else t_filesize
+            )
+
+            sid = f"stream_{secrets.token_urlsafe(24)}"
+            register_stream_session(
+                stream_id=sid,
+                media_url=t_url,
+                audio_url=t_audio_url,
+                headers=selected_headers,
+                title=title,
+                is_audio_only=False,
+                ext="mp4",
+                estimated_size=t_total,
+            )
+            t_client_url = f"{base_url.rstrip('/')}/v1/stream/{sid}" if base_url else t_url
+
+            if quality_key == "best":
+                t_label = "Best available"
             else:
-                filesize = int(duration_sec * 250_000)
+                t_label = f"{quality_key} HD" if _tier_height(quality_key) >= 720 else f"{quality_key} SD"
+            if detected_platform == "tiktok":
+                t_note = "Watermark Free" if not _is_watermarked(sel) else "With watermark"
+            elif detected_platform in ("instagram", "facebook"):
+                t_note = "HD Reel / Video" if _tier_height(quality_key) >= 720 else "Standard quality"
+            else:
+                t_note = None
 
-        if not media_url:
+            available_format_options.append(
+                MediaFormatOption(
+                    id=quality_key,
+                    label=t_label,
+                    quality=quality_key,
+                    extension="mp4",
+                    isVideo=True,
+                    mediaUrl=t_client_url,
+                    estimatedSizeBytes=t_total,
+                    note=t_note,
+                )
+            )
+
+            if media_url is None:
+                # The first (best) option is the default; the response-level fields below use it.
+                media_url = t_url
+                filesize = t_filesize
+                needs_audio_mux = t_mux
+
+        if not available_format_options:
             raise ExtractionError(
                 code="NO_DIRECT_STREAM",
                 message="Direct media stream URL could not be extracted.",
                 status_code=422,
             )
-
-        needs_audio_mux = bool(
-            selected_format
-            and selected_format.get("acodec") == "none"
-            and audio_url
-        )
-        a_url = audio_url if needs_audio_mux else None
-        total_estimated_size = (filesize or 0) + (audio_size or 0) if (needs_audio_mux and filesize and audio_size) else filesize
-
-        stream_id_video = f"stream_{secrets.token_urlsafe(24)}"
-        register_stream_session(
-            stream_id=stream_id_video,
-            media_url=media_url,
-            audio_url=a_url,
-            headers=selected_headers,
-            title=title,
-            is_audio_only=False,
-            ext="mp4",
-            estimated_size=total_estimated_size,
-        )
-        client_video_url = f"{base_url.rstrip('/')}/v1/stream/{stream_id_video}" if base_url else media_url
-        video_label = (
-            "Facebook HD Video"
-            if detected_platform == "facebook"
-            else ("Instagram HD Video" if detected_platform == "instagram" else "1080p HD (No Watermark)")
-        )
-        video_note = "HD Reel / Video" if detected_platform in ("instagram", "facebook") else "Watermark Free"
-        available_format_options.append(
-            MediaFormatOption(
-                id="1080p",
-                label=video_label,
-                quality="1080p",
-                extension="mp4",
-                isVideo=True,
-                mediaUrl=client_video_url,
-                estimatedSizeBytes=total_estimated_size,
-                note=video_note,
-            )
-        )
 
         stream_id_audio = f"stream_{secrets.token_urlsafe(24)}"
         register_stream_session(
