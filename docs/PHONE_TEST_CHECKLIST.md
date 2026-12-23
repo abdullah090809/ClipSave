@@ -29,7 +29,7 @@ Look for `IPv4 Address` under your active Wi-Fi adapter (for example: `192.168.1
 
 ## 2. Launching Services on Your PC
 
-Open two PowerShell windows in `D:\Skills\Tiktok Downloader`:
+Open two PowerShell windows in `D:\Skills\Creative Projects\ClipSave`:
 
 ### Terminal 1: Start the Python Backend Resolver
 ```powershell

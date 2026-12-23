@@ -21,17 +21,17 @@ import { spacing, borderRadius, layout } from '../../src/theme/spacing';
 import { typography } from '../../src/theme/typography';
 import { validateMediaUrl, detectPlatform, detectPlaylist } from '../../src/utils/urlValidator';
 import { resolveMediaUrl, fetchPlaylist, checkAndWarmBackend } from '../../src/services/apiClient';
-import { startDownload, startBatchDownload } from '../../src/services/downloadEngine';
+import { startDownload } from '../../src/services/downloadEngine';
 import { getInitialSharedUrl, subscribeToSharedUrls } from '../../src/services/shareIntent';
 import { ensureMediaLibraryPermissions } from '../../src/services/mediaManager';
 import { formatBytes, formatDuration } from '../../src/utils/formatters';
-import { ResolvedMedia, ResolvedPlaylist, PlaylistVideo, MediaFormatOption, ResolveError } from '../../src/types';
+import { ResolvedMedia, MediaFormatOption, ResolveError } from '../../src/types';
 import { getSettings } from '../../src/storage/settingsStore';
 import { pickFormatForPreference, preferredQualityFor } from '../../src/utils/qualityPreference';
 import { BottomSheetMenu, SheetAction } from '../../src/components/BottomSheetMenu';
 import { TabHeader } from '../../src/components/TabHeader';
 import { ConfirmDialog } from '../../src/components/ConfirmDialog';
-import { PlaylistPicker } from '../../src/components/PlaylistPicker';
+import { openPlaylistSession, takeDownloadStarted } from '../../src/services/playlistSession';
 
 interface PlatformCardConfig {
   id: string;
@@ -95,10 +95,6 @@ export default function HomeScreen() {
   const [resolvingStatus, setResolvingStatus] = useState<string | null>(null);
   const [resolvedMedia, setResolvedMedia] = useState<ResolvedMedia | null>(null);
   const [selectedFormat, setSelectedFormat] = useState<MediaFormatOption | null>(null);
-  const [playlist, setPlaylist] = useState<ResolvedPlaylist | null>(null);
-  const [playlistQuality, setPlaylistQuality] = useState('1080p');
-  const [startingBatch, setStartingBatch] = useState(false);
-  const [pendingBatch, setPendingBatch] = useState<{ videos: PlaylistVideo[]; quality: string } | null>(null);
   const [showPreviewMenu, setShowPreviewMenu] = useState(false);
   const [pendingPermissionDownload, setPendingPermissionDownload] = useState<ResolvedMedia | null>(null);
   const [infoDialog, setInfoDialog] = useState<{
@@ -189,6 +185,7 @@ export default function HomeScreen() {
   // Check clipboard whenever Home screen tab gains focus
   useFocusEffect(
     useCallback(() => {
+      if (takeDownloadStarted()) setInputUrl('');
       checkClipboard();
       const timer = setTimeout(checkClipboard, 350);
       return () => clearTimeout(timer);
@@ -199,7 +196,6 @@ export default function HomeScreen() {
   useEffect(() => {
     if (params.prefill) {
       setInputUrl(params.prefill);
-      setPlaylist(null);
       setErrorMessage(null);
       setResolvedMedia(null);
       setSelectedFormat(null);
@@ -210,7 +206,6 @@ export default function HomeScreen() {
   useEffect(() => {
     const applySharedUrl = (url: string) => {
       setInputUrl(url);
-      setPlaylist(null);
       setErrorMessage(null);
       setResolvedMedia(null);
       setSelectedFormat(null);
@@ -251,7 +246,6 @@ export default function HomeScreen() {
 
   const handleClear = () => {
     setInputUrl('');
-    setPlaylist(null);
     setErrorMessage(null);
     setResolvedMedia(null);
     setSelectedFormat(null);
@@ -266,12 +260,11 @@ export default function HomeScreen() {
     setErrorMessage(null);
     setResolvedMedia(null);
     setSelectedFormat(null);
-    setPlaylist(null);
     try {
       const list = await fetchPlaylist(url, setResolvingStatus);
-      setPlaylistQuality(preferredQualityFor(await getSettings(), list.platform));
-      setPlaylist(list);
+      openPlaylistSession({ playlist: list, quality: preferredQualityFor(await getSettings(), list.platform) });
       setClipboardDetectedUrl(null);
+      router.push('/playlist');
     } catch (err: unknown) {
       setErrorMessage((err as ResolveError)?.message || 'Unable to open this list. Make sure it is public.');
     } finally {
@@ -279,31 +272,6 @@ export default function HomeScreen() {
       setResolving(false);
       setResolvingStatus(null);
     }
-  };
-
-  const queueBatch = async (videos: PlaylistVideo[], quality: string) => {
-    if (!playlist) return;
-    setStartingBatch(true);
-    try {
-      await startBatchDownload(videos, playlist.platform, quality);
-      setInputUrl('');
-      setPlaylist(null);
-      router.navigate('/(tabs)/queue');
-    } catch {
-      setInfoDialog({
-        title: 'Download Error',
-        message: 'Could not start the downloads. Please try again.',
-        icon: 'alert-circle',
-      });
-    } finally {
-      setStartingBatch(false);
-    }
-  };
-
-  const handleDownloadPlaylist = async (videos: PlaylistVideo[], quality: string) => {
-    const hasPerm = await ensureMediaLibraryPermissions().catch(() => false);
-    if (hasPerm) await queueBatch(videos, quality);
-    else setPendingBatch({ videos, quality });
   };
 
   const handleResolve = async () => {
@@ -329,7 +297,6 @@ export default function HomeScreen() {
     setErrorMessage(null);
     setResolvedMedia(null);
     setSelectedFormat(null);
-    setPlaylist(null);
 
     let shortLinkToList: string | null = null;
     try {
@@ -766,7 +733,7 @@ export default function HomeScreen() {
           </Pressable>
 
           {/* A YouTube link can point at a video and at the playlist it is in: offer both */}
-          {playlistLink?.hasVideo && !resolving && !playlist && (
+          {playlistLink?.hasVideo && !resolving && (
             <Pressable
               onPress={() => openPlaylist(playlistLink.url)}
               android_ripple={{ color: colors.ripple }}
@@ -784,17 +751,6 @@ export default function HomeScreen() {
                 </Text>
               </View>
             </Pressable>
-          )}
-
-          {playlist && (
-            <PlaylistPicker
-              key={playlist.sourceUrl}
-              playlist={playlist}
-              initialQuality={playlistQuality}
-              busy={startingBatch}
-              onDownload={handleDownloadPlaylist}
-              onClose={() => setPlaylist(null)}
-            />
           )}
 
           {/* 7. RESOLVED VIDEO PREVIEW CARD (Visible after extraction) */}
@@ -1145,21 +1101,6 @@ export default function HomeScreen() {
             setSelectedFormat(null);
             router.navigate('/(tabs)/queue');
           }
-        }}
-      />
-
-      <ConfirmDialog
-        visible={!!pendingBatch}
-        title="Gallery Permission Needed"
-        message="ClipSave needs access to your media library to save downloaded videos to your device Gallery album. You can still download directly to app storage."
-        icon="images-outline"
-        cancelText="Cancel"
-        confirmText="Download Anyway"
-        onCancel={() => setPendingBatch(null)}
-        onConfirm={() => {
-          const batch = pendingBatch;
-          setPendingBatch(null);
-          if (batch) queueBatch(batch.videos, batch.quality);
         }}
       />
 

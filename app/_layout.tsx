@@ -90,6 +90,7 @@ function RootNavigation() {
           }}
         >
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="playlist" options={{ headerShown: false, gestureEnabled: true }} />
           <Stack.Screen name="about" options={{ headerShown: false, gestureEnabled: true }} />
         </Stack>
       </Animated.View>

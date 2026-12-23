@@ -47,7 +47,7 @@ flowchart LR
 
 ```bash
 # Navigate to project root
-cd "d:\Skills\Tiktok Downloader"
+cd "D:\Skills\Creative Projects\ClipSave"
 
 # Set up Python virtual environment & install dependencies
 python -m venv backend/.venv

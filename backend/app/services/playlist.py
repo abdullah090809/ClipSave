@@ -10,11 +10,13 @@ import re
 from typing import Any, Dict, List, Optional
 
 import yt_dlp
+from yt_dlp.networking.impersonate import ImpersonateTarget
 
 from ..config import settings
 from ..models import PlaylistResponse, PlaylistVideo
 from ..security.logging import log_safe_error, log_safe_info
 from .extractor import ExtractionError, _concurrency_semaphore, _thread_pool
+from .tiktok_links import expand_tiktok_short_link, is_tiktok_collection, is_tiktok_short_link
 
 _UNAVAILABLE_TITLES = {"[private video]", "[deleted video]", "[unavailable video]"}
 _YOUTUBE_ID = re.compile(r"^[\w-]{11}$")
@@ -29,12 +31,20 @@ def _run_ytdlp_playlist(url: str, platform: str, limit: int) -> Optional[Dict[st
         # Follows a short link to its list, but does not open every video in the list.
         "extract_flat": "in_playlist",
         "playlistend": limit + 1,
-        "socket_timeout": 15,
+        "socket_timeout": 10,
+        "extractor_retries": 1,
     }
     yt_proxy = os.environ.get("YT_PROXY") or getattr(settings, "YT_PROXY", None)
     if yt_proxy and platform == "youtube":
         ydl_opts["proxy"] = yt_proxy
     # No cookies on purpose: only lists that anyone can open are supported.
+    if platform == "tiktok":
+        # TikTok tends to ignore clients that do not look like a browser.
+        try:
+            with yt_dlp.YoutubeDL({**ydl_opts, "impersonate": ImpersonateTarget("chrome")}) as ydl:
+                return ydl.extract_info(url, download=False)
+        except yt_dlp.utils.YoutubeDLError as e:
+            log_safe_error("TikTok list as a browser failed, trying plain", e, url)
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         return ydl.extract_info(url, download=False)
 
@@ -164,6 +174,8 @@ def _error_from_ytdlp(error: Exception) -> ExtractionError:
         )
     if "does not exist" in text or "not found" in text or "404" in text or "unviewable" in text:
         return ExtractionError("PLAYLIST_NOT_FOUND", "This list does not exist or is private.", 404)
+    if "timed out" in text or "timeout" in text:
+        return ExtractionError("EXTRACTOR_TIMEOUT", "TikTok or YouTube did not answer in time. Please try again.", 504)
     if "429" in text or "blocked" in text:
         return ExtractionError("MEDIA_RATE_LIMITED", "The site is limiting requests right now. Try again in a minute.", 429)
     return ExtractionError("PLAYLIST_FAILED", "Could not read this list. Make sure it is public and try again.", 422)
@@ -177,6 +189,10 @@ async def extract_playlist(url: str, platform: str) -> PlaylistResponse:
     log_safe_info("Reading video list", url)
     async with _concurrency_semaphore:
         loop = asyncio.get_running_loop()
+        if is_tiktok_short_link(url):
+            url = await loop.run_in_executor(_thread_pool, expand_tiktok_short_link, url)
+            if not is_tiktok_short_link(url) and not is_tiktok_collection(url):
+                raise ExtractionError("NOT_A_PLAYLIST", "This link is a single video, not a list.", 422)
         try:
             info = await asyncio.wait_for(
                 loop.run_in_executor(_thread_pool, _run_ytdlp_playlist, url, platform, limit),

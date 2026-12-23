@@ -14,6 +14,7 @@ from ..config import settings
 from ..models import ResolvedMediaResponse, MediaFormatOption
 from ..security.logging import log_safe_info, log_safe_error
 from ..security.ssrf import verify_url_ssrf_safety
+from .tiktok_links import expand_tiktok_short_link, is_tiktok_collection, is_tiktok_short_link
 
 _cookie_lock = threading.Lock()
 _cached_cookie_path: Optional[str] = None
@@ -347,6 +348,14 @@ class ExtractionError(Exception):
         self.code = code
         self.message = message
         self.status_code = status_code
+
+
+def _collection_error() -> ExtractionError:
+    return ExtractionError(
+        code="IS_PLAYLIST",
+        message="This link is a TikTok collection. Open it in ClipSave to choose videos.",
+        status_code=409,
+    )
 
 
 _STANDARD_HEIGHTS = (2160, 1440, 1080, 720, 576, 540, 480, 360, 240, 144)
@@ -743,6 +752,11 @@ async def extract_media_metadata(url: str, base_url: Optional[str] = None) -> Re
 
     log_safe_info("Starting media resolution", url)
 
+    if is_tiktok_short_link(url):
+        url = await asyncio.get_running_loop().run_in_executor(_thread_pool, expand_tiktok_short_link, url)
+    if is_tiktok_collection(url):
+        raise _collection_error()
+
     async with _concurrency_semaphore:
         loop = asyncio.get_running_loop()
         yt_proxy_set = bool(os.environ.get("YT_PROXY") or getattr(settings, "YT_PROXY", None))
@@ -879,11 +893,7 @@ async def extract_media_metadata(url: str, base_url: Optional[str] = None) -> Re
 
     extractor_key = str(info.get("extractor_key") or "").lower()
     if extractor_key == "tiktokcollection":
-        raise ExtractionError(
-            code="IS_PLAYLIST",
-            message="This link is a TikTok collection. Open it in ClipSave to choose videos.",
-            status_code=409,
-        )
+        raise _collection_error()
     if "youtube" in extractor_key or "youtube.com" in url.lower() or "youtu.be" in url.lower():
         detected_platform = "youtube"
     elif "instagram" in extractor_key or "instagram.com" in url.lower() or "instagr.am" in url.lower() or "ddinstagram.com" in url.lower():

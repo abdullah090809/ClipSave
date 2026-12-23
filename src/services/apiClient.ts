@@ -2,6 +2,7 @@ import { AppSettings, ResolvedMedia, ResolvedPlaylist, ResolveError } from '../t
 import { getSettings } from '../storage/settingsStore';
 import { resolveMockPlaylist, resolveMockTikTokUrl } from './mockResolver';
 import { detectPlatform } from '../utils/urlValidator';
+import { readTikTokCollectionOnDevice } from './tiktokCollectionLocal';
 import { resolveYouTubeOnDevice, YOUTUBE_BACKEND_FALLBACK } from './youtubeLocal';
 
 /**
@@ -325,6 +326,14 @@ export async function fetchPlaylist(
     data = await postLinkToBackend('/v1/playlist', url, settings, onStatusUpdate);
   } catch (error) {
     const err = error as ResolveError;
+    if (detectPlatform(url).platform === 'tiktok') {
+      onStatusUpdate?.('Trying from your phone...');
+      try {
+        return await readTikTokCollectionOnDevice(url);
+      } catch {
+        // Report the server's reason below: it is the more useful one.
+      }
+    }
     if (err.code === 'HTTP_404') {
       // A server from before this feature has no such address.
       throw {
