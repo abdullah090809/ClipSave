@@ -2,7 +2,7 @@ import { memo, useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
-  ScrollView,
+  FlatList,
   StyleSheet,
   Pressable,
   Image,
@@ -18,6 +18,7 @@ import {
   pauseDownload,
   resumeDownload,
   removeDownloadJob,
+  removeAllDownloadJobs,
   retryDownload,
 } from '../../src/services/downloadEngine';
 import {
@@ -27,13 +28,16 @@ import {
 import { useQueueStructure, useJob } from '../../src/hooks/useQueue';
 import { jobProgressFraction } from '../../src/utils/jobDisplay';
 import { formatBytes, formatDuration, formatSpeed } from '../../src/utils/formatters';
-import { DownloadJob } from '../../src/types';
+import { DownloadJob, DownloadState } from '../../src/types';
 import { BottomSheetMenu, SheetAction } from '../../src/components/BottomSheetMenu';
 import { TabHeader } from '../../src/components/TabHeader';
 import { ConfirmDialog } from '../../src/components/ConfirmDialog';
 import { AnimatedFill } from '../../src/components/ProgressBar';
 
 type FilterType = 'all' | 'active' | 'paused' | 'done';
+
+const isActiveState = (state: DownloadState) =>
+  state === 'QUEUED' || state === 'RESOLVING' || state === 'DOWNLOADING' || state === 'FINALIZING';
 
 /** Clean Download Card Matching Reference Mockup with Direct Remove Actions */
 const QueueJobCard = memo(function QueueJobCard({
@@ -49,7 +53,7 @@ const QueueJobCard = memo(function QueueJobCard({
   const job = useJob(item.id, item);
 
   const isPaused = job.state === 'PAUSED';
-  const isActive = job.state === 'DOWNLOADING' || job.state === 'FINALIZING' || job.state === 'QUEUED';
+  const isActive = isActiveState(job.state);
   const isDone = job.state === 'COMPLETED';
   const isFailed = job.state === 'FAILED' || job.state === 'CANCELLED';
 
@@ -187,6 +191,16 @@ const QueueJobCard = memo(function QueueJobCard({
           </Pressable>
         </View>
       </View>
+
+      {/* Why nothing is moving: waiting for its turn, getting its link, or failed */}
+      {(job.state === 'QUEUED' || job.state === 'RESOLVING' || job.state === 'FAILED') && (
+        <Text
+          style={[typography.caption, { color: isFailed ? colors.danger : colors.textSecondary, marginTop: spacing.sm }]}
+          numberOfLines={3}
+        >
+          {isFailed ? job.errorMessage || job.statusMessage : job.statusMessage}
+        </Text>
+      )}
 
       {/* Progress Bar (Shown for active, paused, or queued jobs) */}
       {!isDone && (
@@ -337,7 +351,7 @@ export default function QueueScreen() {
 
   // Compute counts
   const activeCount = useMemo(
-    () => jobs.filter((j) => j.state === 'DOWNLOADING' || j.state === 'FINALIZING' || j.state === 'QUEUED').length,
+    () => jobs.filter((j) => isActiveState(j.state)).length,
     [jobs]
   );
   const pausedCount = useMemo(
@@ -352,7 +366,7 @@ export default function QueueScreen() {
   // Filtered jobs
   const filteredJobs = useMemo(() => {
     if (activeFilter === 'active') {
-      return jobs.filter((j) => j.state === 'DOWNLOADING' || j.state === 'FINALIZING' || j.state === 'QUEUED');
+      return jobs.filter((j) => isActiveState(j.state));
     }
     if (activeFilter === 'paused') {
       return jobs.filter((j) => j.state === 'PAUSED');
@@ -365,7 +379,7 @@ export default function QueueScreen() {
 
   const handlePauseAll = useCallback(() => {
     const toPause = jobs.filter(
-      (j) => j.state === 'DOWNLOADING' || j.state === 'FINALIZING' || j.state === 'QUEUED'
+      (j) => isActiveState(j.state)
     );
     toPause.forEach((j) => pauseDownload(j.id));
   }, [jobs]);
@@ -381,9 +395,7 @@ export default function QueueScreen() {
 
   const handleRemoveJob = useCallback((job: DownloadJob) => {
     if (
-      job.state === 'DOWNLOADING' ||
-      job.state === 'FINALIZING' ||
-      job.state === 'QUEUED' ||
+      isActiveState(job.state) ||
       job.state === 'PAUSED'
     ) {
       setJobToCancel(job);
@@ -391,6 +403,11 @@ export default function QueueScreen() {
       // Completed, failed, or cancelled: remove directly from queue
       removeDownloadJob(job.id);
     }
+  }, []);
+
+  const openJobMenu = useCallback((job: DownloadJob) => {
+    setSelectedJob(job);
+    setShowJobMenu(true);
   }, []);
 
   const handleClearEntireQueue = useCallback(() => {
@@ -436,7 +453,7 @@ export default function QueueScreen() {
                 onPress: () => resumeDownload(selectedJob.id),
               },
             ]
-          : selectedJob.state === 'DOWNLOADING' || selectedJob.state === 'FINALIZING'
+          : isActiveState(selectedJob.state)
           ? [
               {
                 key: 'pause',
@@ -481,148 +498,142 @@ export default function QueueScreen() {
         overflowLabel="Queue options"
       />
 
-      <ScrollView
+      {/* 2. FILTER BAR + DOWNLOAD CARDS. Only cards near the screen are drawn: a playlist can add 200. */}
+      <FlatList
+        data={filteredJobs}
+        keyExtractor={(job) => job.id}
         contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + layout.section + 24 }]}
         showsVerticalScrollIndicator={false}
-      >
-        {/* 2. COMPACT SEGMENTED FILTER BAR WITH COUNTS */}
-        <View style={styles.filterPillsRow}>
-          {[
-            { key: 'all' as FilterType, label: 'All', count: jobs.length },
-            { key: 'active' as FilterType, label: 'Active', count: activeCount },
-            { key: 'paused' as FilterType, label: 'Paused', count: pausedCount },
-            { key: 'done' as FilterType, label: 'Done', count: doneCount },
-          ].map((item) => {
-            const isSelected = activeFilter === item.key;
-            return (
-              <Pressable
-                key={item.key}
-                onPress={() => setActiveFilter(item.key)}
-                android_ripple={{ color: colors.ripple }}
-                style={[
-                  styles.filterPill,
-                  {
-                    backgroundColor: isSelected ? colors.primary : colors.surfaceContainer,
-                    borderColor: isSelected ? colors.primary : colors.surfaceBorder,
-                  },
-                ]}
-                accessibilityRole="button"
-                accessibilityState={{ selected: isSelected }}
-                accessibilityLabel={`Filter by ${item.label}, ${item.count} items`}
-              >
-                <Text
+        initialNumToRender={8}
+        windowSize={7}
+        renderItem={({ item }) => (
+          <QueueJobCard item={item} onOpenMenu={openJobMenu} onRemove={handleRemoveJob} />
+        )}
+        ListHeaderComponent={
+          <View style={styles.filterPillsRow}>
+            {[
+              { key: 'all' as FilterType, label: 'All', count: jobs.length },
+              { key: 'active' as FilterType, label: 'Active', count: activeCount },
+              { key: 'paused' as FilterType, label: 'Paused', count: pausedCount },
+              { key: 'done' as FilterType, label: 'Done', count: doneCount },
+            ].map((item) => {
+              const isSelected = activeFilter === item.key;
+              return (
+                <Pressable
+                  key={item.key}
+                  onPress={() => setActiveFilter(item.key)}
+                  android_ripple={{ color: colors.ripple }}
                   style={[
-                    typography.labelMedium,
+                    styles.filterPill,
                     {
-                      color: isSelected ? colors.onPrimary : colors.textPrimary,
-                      fontWeight: isSelected ? '700' : '600',
+                      backgroundColor: isSelected ? colors.primary : colors.surfaceContainer,
+                      borderColor: isSelected ? colors.primary : colors.surfaceBorder,
                     },
                   ]}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected }}
+                  accessibilityLabel={`Filter by ${item.label}, ${item.count} items`}
                 >
-                  {item.label}
-                </Text>
-                {item.count > 0 && (
-                  <View
+                  <Text
                     style={[
-                      styles.countBadge,
+                      typography.labelMedium,
                       {
-                        backgroundColor: isSelected ? colors.onPrimary : colors.surfaceContainerHigh,
+                        color: isSelected ? colors.onPrimary : colors.textPrimary,
+                        fontWeight: isSelected ? '700' : '600',
                       },
                     ]}
                   >
-                    <Text
+                    {item.label}
+                  </Text>
+                  {item.count > 0 && (
+                    <View
                       style={[
-                        typography.micro,
+                        styles.countBadge,
                         {
-                          color: isSelected ? colors.primary : colors.textSecondary,
-                          fontWeight: '700',
-                          fontSize: 10,
+                          backgroundColor: isSelected ? colors.onPrimary : colors.surfaceContainerHigh,
                         },
                       ]}
                     >
-                      {item.count}
-                    </Text>
-                  </View>
-                )}
-              </Pressable>
-            );
-          })}
-        </View>
-
-        {/* 4. DOWNLOAD ITEM CARDS OR CLEAN EMPTY STATE */}
-        {filteredJobs.length === 0 ? (
-          <View style={styles.emptyContainer}>
-            <View
-              style={[
-                styles.emptyIconCircle,
-                { backgroundColor: colors.surfaceContainer, borderColor: colors.surfaceBorder },
-              ]}
-            >
-              <Ionicons name="download-outline" size={26} color={colors.textMuted} />
-            </View>
-            <Text
-              style={[
-                typography.titleLarge,
-                { color: colors.textPrimary, fontWeight: '700', marginTop: spacing.md, textAlign: 'center' },
-              ]}
-            >
-              {jobs.length === 0 ? 'Your queue is empty' : `No ${activeFilter} downloads`}
-            </Text>
-            <Text
-              style={[
-                typography.bodyMedium,
-                { color: colors.textSecondary, textAlign: 'center', marginTop: 4, paddingHorizontal: spacing.lg },
-              ]}
-            >
-              {jobs.length === 0
-                ? 'Videos you start downloading will appear here with live progress.'
-                : 'Select another filter above or tap below to view your downloads.'}
-            </Text>
-
-            {jobs.length === 0 && (
-              <Pressable
-                onPress={() => router.navigate('/')}
-                android_ripple={{ color: colors.ripplePrimary }}
-                style={[styles.emptyActionButton, { backgroundColor: colors.primary }]}
-                accessibilityRole="button"
-                accessibilityLabel="Go to Home and download a video"
-              >
-                <Ionicons name="add" size={18} color={colors.onPrimary} />
-                <Text style={[typography.labelMedium, { color: colors.onPrimary, fontWeight: '700' }]}>
-                  Download a Video
-                </Text>
-              </Pressable>
-            )}
-
-            {jobs.length > 0 && filteredJobs.length === 0 && (
-              <Pressable
-                onPress={() => setActiveFilter('all')}
-                android_ripple={{ color: colors.ripplePrimary }}
-                style={[styles.emptyActionButton, { backgroundColor: colors.primary }]}
-                accessibilityRole="button"
-                accessibilityLabel="View all downloads"
-              >
-                <Ionicons name="list-outline" size={18} color={colors.onPrimary} />
-                <Text style={[typography.labelMedium, { color: colors.onPrimary, fontWeight: '700', marginLeft: 4 }]}>
-                  View All Downloads ({jobs.length})
-                </Text>
-              </Pressable>
-            )}
+                      <Text
+                        style={[
+                          typography.micro,
+                          {
+                            color: isSelected ? colors.primary : colors.textSecondary,
+                            fontWeight: '700',
+                            fontSize: 10,
+                          },
+                        ]}
+                      >
+                        {item.count}
+                      </Text>
+                    </View>
+                  )}
+                </Pressable>
+              );
+            })}
           </View>
-        ) : (
-          filteredJobs.map((job) => (
-            <QueueJobCard
-              key={job.id}
-              item={job}
-              onOpenMenu={(j) => {
-                setSelectedJob(j);
-                setShowJobMenu(true);
-              }}
-              onRemove={handleRemoveJob}
-            />
-          ))
-        )}
-      </ScrollView>
+        }
+        ListEmptyComponent={
+            <View style={styles.emptyContainer}>
+              <View
+                style={[
+                  styles.emptyIconCircle,
+                  { backgroundColor: colors.surfaceContainer, borderColor: colors.surfaceBorder },
+                ]}
+              >
+                <Ionicons name="download-outline" size={26} color={colors.textMuted} />
+              </View>
+              <Text
+                style={[
+                  typography.titleLarge,
+                  { color: colors.textPrimary, fontWeight: '700', marginTop: spacing.md, textAlign: 'center' },
+                ]}
+              >
+                {jobs.length === 0 ? 'Your queue is empty' : `No ${activeFilter} downloads`}
+              </Text>
+              <Text
+                style={[
+                  typography.bodyMedium,
+                  { color: colors.textSecondary, textAlign: 'center', marginTop: 4, paddingHorizontal: spacing.lg },
+                ]}
+              >
+                {jobs.length === 0
+                  ? 'Videos you start downloading will appear here with live progress.'
+                  : 'Select another filter above or tap below to view your downloads.'}
+              </Text>
+
+              {jobs.length === 0 && (
+                <Pressable
+                  onPress={() => router.navigate('/')}
+                  android_ripple={{ color: colors.ripplePrimary }}
+                  style={[styles.emptyActionButton, { backgroundColor: colors.primary }]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Go to Home and download a video"
+                >
+                  <Ionicons name="add" size={18} color={colors.onPrimary} />
+                  <Text style={[typography.labelMedium, { color: colors.onPrimary, fontWeight: '700' }]}>
+                    Download a Video
+                  </Text>
+                </Pressable>
+              )}
+
+              {jobs.length > 0 && filteredJobs.length === 0 && (
+                <Pressable
+                  onPress={() => setActiveFilter('all')}
+                  android_ripple={{ color: colors.ripplePrimary }}
+                  style={[styles.emptyActionButton, { backgroundColor: colors.primary }]}
+                  accessibilityRole="button"
+                  accessibilityLabel="View all downloads"
+                >
+                  <Ionicons name="list-outline" size={18} color={colors.onPrimary} />
+                  <Text style={[typography.labelMedium, { color: colors.onPrimary, fontWeight: '700', marginLeft: 4 }]}>
+                    View All Downloads ({jobs.length})
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+        }
+      />
 
       {/* Theme-Aware Cancel Job Dialog */}
       <ConfirmDialog
@@ -653,10 +664,8 @@ export default function QueueScreen() {
         cancelText="Cancel"
         onCancel={() => setShowClearAllDialog(false)}
         onConfirm={async () => {
-          for (const j of jobs) {
-            await removeDownloadJob(j.id);
-          }
           setShowClearAllDialog(false);
+          await removeAllDownloadJobs();
         }}
       />
 

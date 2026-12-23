@@ -83,6 +83,21 @@ export async function notifyDownloadStarted(jobId: string, title: string): Promi
   }
 }
 
+const BATCH_KEEP_AWAKE_TAG = 'clipsave-batch';
+
+/**
+ * Keeps the screen on for a whole playlist, also in the short gaps between two videos. If the phone
+ * went to sleep in such a gap, the rest of the list would wait until ClipSave is opened again.
+ */
+export function keepAwakeForBatch(on: boolean): void {
+  try {
+    if (on) activateKeepAwakeAsync(BATCH_KEEP_AWAKE_TAG).catch(() => {});
+    else Promise.resolve(deactivateKeepAwake(BATCH_KEEP_AWAKE_TAG)).catch(() => {});
+  } catch {
+    // Ignore
+  }
+}
+
 export async function notifyDownloadProgress(
   jobId: string,
   title: string,

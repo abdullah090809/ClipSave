@@ -7,8 +7,8 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 from ..config import settings
-from ..models import ResolveRequest, ResolvedMediaResponse, ErrorResponse
-from ..security.url_validation import validate_media_url
+from ..models import ResolveRequest, ResolvedMediaResponse, PlaylistResponse, ErrorResponse
+from ..security.url_validation import validate_media_url, validate_playlist_url
 from ..security.ssrf import verify_url_ssrf_safety
 from ..security.rate_limit import rate_limit_dependency, stream_rate_limit_dependency
 from ..security.logging import log_safe_info, log_safe_error
@@ -17,6 +17,7 @@ from ..services.extractor import (
     get_stream_session,
     ExtractionError,
 )
+from ..services.playlist import extract_playlist
 from ..services.stream_cache import stream_cache_manager
 
 router = APIRouter(prefix="/v1", tags=["resolve"])
@@ -90,6 +91,58 @@ async def resolve_media_endpoint(body: ResolveRequest, request: Request):
             detail={
                 "code": "INTERNAL_ERROR",
                 "message": "An unexpected error occurred while resolving the video.",
+                "requestId": req_id,
+            },
+        )
+
+
+@router.post(
+    "/playlist",
+    response_model=PlaylistResponse,
+    responses={
+        400: {"model": ErrorResponse, "description": "Not a supported list link"},
+        403: {"model": ErrorResponse, "description": "Private list"},
+        404: {"model": ErrorResponse, "description": "List empty or not found"},
+        422: {"model": ErrorResponse, "description": "The list could not be read"},
+        429: {"model": ErrorResponse, "description": "Rate limit exceeded"},
+        504: {"model": ErrorResponse, "description": "Upstream timeout"},
+    },
+    dependencies=[Depends(rate_limit_dependency)],
+)
+async def playlist_endpoint(body: ResolveRequest, request: Request):
+    """List the videos in a public TikTok collection or YouTube playlist."""
+    req_id = getattr(request.state, "request_id", str(uuid.uuid4()))
+
+    is_valid, canon_url, platform, err_msg = validate_playlist_url(body.url)
+    if not is_valid:
+        log_safe_info(f"Rejected invalid list URL: {err_msg}", body.url)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "INVALID_URL", "message": err_msg, "requestId": req_id},
+        )
+
+    is_safe, ssrf_err = verify_url_ssrf_safety(canon_url)
+    if not is_safe:
+        log_safe_error("SSRF defense triggered", Exception(ssrf_err), canon_url)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "SSRF_RESTRICTED", "message": "Host is not permitted for resolution.", "requestId": req_id},
+        )
+
+    try:
+        return await extract_playlist(canon_url, platform)
+    except ExtractionError as e:
+        raise HTTPException(
+            status_code=e.status_code,
+            detail={"code": e.code, "message": e.message, "requestId": req_id},
+        )
+    except Exception as e:
+        log_safe_error("Unhandled list error", e, canon_url)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "code": "INTERNAL_ERROR",
+                "message": "An unexpected error occurred while reading the list.",
                 "requestId": req_id,
             },
         )

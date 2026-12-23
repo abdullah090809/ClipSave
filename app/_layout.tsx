@@ -8,6 +8,7 @@ import { loadQueueFromStorage } from '../src/storage/queueStore';
 import { cleanOrphanedTempFiles, ensureMediaLibraryPermissions } from '../src/services/mediaManager';
 import { getSettings } from '../src/storage/settingsStore';
 import { checkAndWarmBackend } from '../src/services/apiClient';
+import { resumeWaitingDownloads } from '../src/services/downloadEngine';
 import { syncShareMode } from '../src/services/shareIntent';
 import { LaunchAnimation, shouldShowLaunchScreen } from '../src/components/LaunchAnimation';
 import { useReducedMotion } from '../src/theme/motion';
@@ -41,6 +42,7 @@ function RootNavigation() {
           loadQueueFromStorage(),
           cleanOrphanedTempFiles(),
         ]);
+        resumeWaitingDownloads().catch(() => {});
         const mode: StartupAnimationMode =
           settings.startupAnimation || (settings.enableLaunchAnimation !== false ? 'standard' : 'off');
         setStartupAnimation(mode);

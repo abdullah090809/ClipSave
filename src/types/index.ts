@@ -49,6 +49,36 @@ export interface ResolvedMedia {
   availableFormats?: MediaFormatOption[] | undefined;
   expiresAt?: string | undefined; // ISO date string
   isCleanSourceVerified: boolean;
+  /** Set for videos queued from a playlist or collection: the quality chosen for the whole batch. */
+  batchQuality?: string | undefined;
+  /** The download link has not been looked up yet. That happens when the job's turn comes, because links expire. */
+  needsResolve?: boolean | undefined;
+}
+
+/** One video in a playlist or collection. */
+export interface PlaylistVideo {
+  id: string;
+  url: string;
+  title: string;
+  author: string;
+  authorUsername?: string | undefined;
+  durationSeconds?: number | undefined;
+  thumbnailUrl?: string | undefined;
+}
+
+/** The videos in a public TikTok collection or YouTube playlist. */
+export interface ResolvedPlaylist {
+  id: string;
+  sourceUrl: string;
+  platform: 'tiktok' | 'youtube';
+  title: string;
+  author?: string | undefined;
+  videos: PlaylistVideo[];
+  /** Private or deleted videos that were left out. */
+  unavailableCount: number;
+  /** True when the list has more than `maxVideos` videos. */
+  truncated: boolean;
+  maxVideos: number;
 }
 
 export interface DownloadJob {

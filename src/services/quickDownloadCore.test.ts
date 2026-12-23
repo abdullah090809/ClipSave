@@ -52,6 +52,14 @@ function makeDeps(overrides: Partial<QuickDownloadDeps> & { settings?: Partial<A
 }
 
 describe('runQuickDownload', () => {
+  test('a shared playlist is not downloaded without choosing videos first', async () => {
+    const { deps, calls, failures } = makeDeps();
+    const result = await runQuickDownload('https://www.youtube.com/playlist?list=PLabc123', deps);
+    expect(result).toMatchObject({ ok: false, reason: 'unsupported' });
+    expect(calls).toEqual([]);
+    expect(failures[0]).toContain('Open ClipSave');
+  });
+
   test('downloads the quality asked for and wakes the server before resolving', async () => {
     const { deps, calls, started } = makeDeps({
       settings: { platformQuality: { youtube: '1080p', tiktok: '720p', instagram: '1080p', facebook: '1080p' } },

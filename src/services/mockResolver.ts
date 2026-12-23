@@ -1,4 +1,4 @@
-import { ResolvedMedia, MediaFormatOption } from '../types';
+import { ResolvedMedia, ResolvedPlaylist, MediaFormatOption } from '../types';
 import { detectPlatform } from '../utils/urlValidator';
 
 export const MOCK_RESOLVED_MEDIA: ResolvedMedia = {
@@ -220,3 +220,26 @@ export async function resolveMockMediaUrl(url: string): Promise<ResolvedMedia> {
 }
 
 export const resolveMockTikTokUrl = resolveMockMediaUrl;
+
+export async function resolveMockPlaylist(url: string): Promise<ResolvedPlaylist> {
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const isYouTube = detectPlatform(url).platform === 'youtube';
+  return {
+    id: 'mock_list',
+    sourceUrl: url,
+    platform: isYouTube ? 'youtube' : 'tiktok',
+    title: 'Sample list (Mock Development Data)',
+    videos: Array.from({ length: 25 }, (_, i) => ({
+      id: `mock_${i + 1}`,
+      url: isYouTube
+        ? `https://www.youtube.com/watch?v=mockvideo${String(i + 1).padStart(2, '0')}`
+        : `https://www.tiktok.com/@creator/video/7348912389${i + 1}`,
+      title: `Sample video ${i + 1}`,
+      author: 'CreativeCreator',
+      durationSeconds: 20 + i,
+    })),
+    unavailableCount: 0,
+    truncated: false,
+    maxVideos: 200,
+  };
+}

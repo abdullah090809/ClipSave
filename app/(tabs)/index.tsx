@@ -19,18 +19,19 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useTheme } from '../../src/theme/ThemeContext';
 import { spacing, borderRadius, layout } from '../../src/theme/spacing';
 import { typography } from '../../src/theme/typography';
-import { validateMediaUrl, detectPlatform } from '../../src/utils/urlValidator';
-import { resolveMediaUrl, checkAndWarmBackend } from '../../src/services/apiClient';
-import { startDownload } from '../../src/services/downloadEngine';
+import { validateMediaUrl, detectPlatform, detectPlaylist } from '../../src/utils/urlValidator';
+import { resolveMediaUrl, fetchPlaylist, checkAndWarmBackend } from '../../src/services/apiClient';
+import { startDownload, startBatchDownload } from '../../src/services/downloadEngine';
 import { getInitialSharedUrl, subscribeToSharedUrls } from '../../src/services/shareIntent';
 import { ensureMediaLibraryPermissions } from '../../src/services/mediaManager';
 import { formatBytes, formatDuration } from '../../src/utils/formatters';
-import { ResolvedMedia, MediaFormatOption, ResolveError } from '../../src/types';
+import { ResolvedMedia, ResolvedPlaylist, PlaylistVideo, MediaFormatOption, ResolveError } from '../../src/types';
 import { getSettings } from '../../src/storage/settingsStore';
 import { pickFormatForPreference, preferredQualityFor } from '../../src/utils/qualityPreference';
 import { BottomSheetMenu, SheetAction } from '../../src/components/BottomSheetMenu';
 import { TabHeader } from '../../src/components/TabHeader';
 import { ConfirmDialog } from '../../src/components/ConfirmDialog';
+import { PlaylistPicker } from '../../src/components/PlaylistPicker';
 
 interface PlatformCardConfig {
   id: string;
@@ -49,7 +50,7 @@ const PLATFORMS_CONFIG: PlatformCardConfig[] = [
     icon: 'logo-youtube',
     color: '#EF4444',
     bgColor: 'rgba(239, 68, 68, 0.12)',
-    formats: 'Videos, Shorts & MP3',
+    formats: 'Videos, Shorts, playlists & MP3',
     badge: '1080p HD',
   },
   {
@@ -58,7 +59,7 @@ const PLATFORMS_CONFIG: PlatformCardConfig[] = [
     icon: 'musical-notes',
     color: '#06B6D4',
     bgColor: 'rgba(6, 182, 212, 0.12)',
-    formats: 'Watermark-free clips',
+    formats: 'Watermark-free clips & collections',
     badge: 'Clean MP4',
   },
   {
@@ -94,6 +95,10 @@ export default function HomeScreen() {
   const [resolvingStatus, setResolvingStatus] = useState<string | null>(null);
   const [resolvedMedia, setResolvedMedia] = useState<ResolvedMedia | null>(null);
   const [selectedFormat, setSelectedFormat] = useState<MediaFormatOption | null>(null);
+  const [playlist, setPlaylist] = useState<ResolvedPlaylist | null>(null);
+  const [playlistQuality, setPlaylistQuality] = useState('1080p');
+  const [startingBatch, setStartingBatch] = useState(false);
+  const [pendingBatch, setPendingBatch] = useState<{ videos: PlaylistVideo[]; quality: string } | null>(null);
   const [showPreviewMenu, setShowPreviewMenu] = useState(false);
   const [pendingPermissionDownload, setPendingPermissionDownload] = useState<ResolvedMedia | null>(null);
   const [infoDialog, setInfoDialog] = useState<{
@@ -109,6 +114,8 @@ export default function HomeScreen() {
 
   // Real-time platform detection as user types or pastes
   const liveDetection = detectPlatform(inputUrl);
+  const playlistLink = detectPlaylist(inputUrl);
+  const isListOnly = !!playlistLink && !playlistLink.hasVideo;
 
   // Check clipboard helper
   const checkClipboard = useCallback(async () => {
@@ -121,6 +128,13 @@ export default function HomeScreen() {
       const text = await Clipboard.getStringAsync();
       if (!text || !text.trim()) {
         setClipboardDetectedUrl(null);
+        return;
+      }
+      const list = detectPlaylist(text);
+      if (list && !list.hasVideo) {
+        const alreadyEntered = detectPlaylist(inputUrl)?.url === list.url;
+        setClipboardDetectedUrl(alreadyEntered ? null : list.url);
+        setClipboardPlatform(list.platform === 'youtube' ? 'YouTube Playlist' : 'TikTok Collection');
         return;
       }
       const check = validateMediaUrl(text.trim());
@@ -185,6 +199,7 @@ export default function HomeScreen() {
   useEffect(() => {
     if (params.prefill) {
       setInputUrl(params.prefill);
+      setPlaylist(null);
       setErrorMessage(null);
       setResolvedMedia(null);
       setSelectedFormat(null);
@@ -195,6 +210,7 @@ export default function HomeScreen() {
   useEffect(() => {
     const applySharedUrl = (url: string) => {
       setInputUrl(url);
+      setPlaylist(null);
       setErrorMessage(null);
       setResolvedMedia(null);
       setSelectedFormat(null);
@@ -235,12 +251,66 @@ export default function HomeScreen() {
 
   const handleClear = () => {
     setInputUrl('');
+    setPlaylist(null);
     setErrorMessage(null);
     setResolvedMedia(null);
     setSelectedFormat(null);
   };
 
+  /** Opens a playlist or collection so the person can choose videos. */
+  const openPlaylist = async (url: string) => {
+    if (resolvingRef.current) return;
+    resolvingRef.current = true;
+    setResolving(true);
+    setResolvingStatus('Reading the list...');
+    setErrorMessage(null);
+    setResolvedMedia(null);
+    setSelectedFormat(null);
+    setPlaylist(null);
+    try {
+      const list = await fetchPlaylist(url, setResolvingStatus);
+      setPlaylistQuality(preferredQualityFor(await getSettings(), list.platform));
+      setPlaylist(list);
+      setClipboardDetectedUrl(null);
+    } catch (err: unknown) {
+      setErrorMessage((err as ResolveError)?.message || 'Unable to open this list. Make sure it is public.');
+    } finally {
+      resolvingRef.current = false;
+      setResolving(false);
+      setResolvingStatus(null);
+    }
+  };
+
+  const queueBatch = async (videos: PlaylistVideo[], quality: string) => {
+    if (!playlist) return;
+    setStartingBatch(true);
+    try {
+      await startBatchDownload(videos, playlist.platform, quality);
+      setInputUrl('');
+      setPlaylist(null);
+      router.navigate('/(tabs)/queue');
+    } catch {
+      setInfoDialog({
+        title: 'Download Error',
+        message: 'Could not start the downloads. Please try again.',
+        icon: 'alert-circle',
+      });
+    } finally {
+      setStartingBatch(false);
+    }
+  };
+
+  const handleDownloadPlaylist = async (videos: PlaylistVideo[], quality: string) => {
+    const hasPerm = await ensureMediaLibraryPermissions().catch(() => false);
+    if (hasPerm) await queueBatch(videos, quality);
+    else setPendingBatch({ videos, quality });
+  };
+
   const handleResolve = async () => {
+    if (playlistLink && !playlistLink.hasVideo) {
+      await openPlaylist(playlistLink.url);
+      return;
+    }
     const rawUrl = inputUrl.trim();
     if (!rawUrl) {
       setErrorMessage('Please paste or enter a YouTube, TikTok, Instagram, or Facebook link.');
@@ -259,7 +329,9 @@ export default function HomeScreen() {
     setErrorMessage(null);
     setResolvedMedia(null);
     setSelectedFormat(null);
+    setPlaylist(null);
 
+    let shortLinkToList: string | null = null;
     try {
       const media = await resolveMediaUrl(validation.normalizedUrl, (status) => {
         setResolvingStatus(status);
@@ -277,12 +349,15 @@ export default function HomeScreen() {
       setClipboardDetectedUrl(null);
     } catch (err: unknown) {
       const resolveErr = err as ResolveError;
-      setErrorMessage(resolveErr?.message || 'Unable to resolve video. Ensure the video is public and available.');
+      if (resolveErr?.code === 'IS_PLAYLIST') shortLinkToList = validation.normalizedUrl;
+      else setErrorMessage(resolveErr?.message || 'Unable to resolve video. Ensure the video is public and available.');
     } finally {
       resolvingRef.current = false;
       setResolving(false);
       setResolvingStatus(null);
     }
+    // A TikTok short link that leads to a collection: only the server can see that.
+    if (shortLinkToList) await openPlaylist(shortLinkToList);
   };
 
   const handleStartDownload = async (mediaToDownload: ResolvedMedia) => {
@@ -517,7 +592,11 @@ export default function HomeScreen() {
                       },
                     ]}
                   >
-                    {liveDetection.platform === 'youtube'
+                    {isListOnly
+                      ? playlistLink?.platform === 'youtube'
+                        ? 'YouTube Playlist'
+                        : 'TikTok Collection'
+                      : liveDetection.platform === 'youtube'
                       ? liveDetection.isShort
                         ? 'YouTube Short'
                         : 'YouTube Video'
@@ -666,7 +745,7 @@ export default function HomeScreen() {
               },
             ]}
             accessibilityRole="button"
-            accessibilityLabel={resolving ? (resolvingStatus || 'Resolving media') : 'Get video'}
+            accessibilityLabel={resolving ? (resolvingStatus || 'Resolving media') : isListOnly ? 'Get list' : 'Get video'}
             accessibilityState={{ disabled: resolving, busy: resolving }}
           >
             {resolving ? (
@@ -680,11 +759,43 @@ export default function HomeScreen() {
               <View style={styles.buttonContent}>
                 <Ionicons name="arrow-down-circle-outline" size={20} color={colors.onPrimary} />
                 <Text style={[typography.labelLarge, styles.buttonText, { color: colors.onPrimary }]}>
-                  Get video
+                  {isListOnly ? 'Get list' : playlistLink ? 'Get this video' : 'Get video'}
                 </Text>
               </View>
             )}
           </Pressable>
+
+          {/* A YouTube link can point at a video and at the playlist it is in: offer both */}
+          {playlistLink?.hasVideo && !resolving && !playlist && (
+            <Pressable
+              onPress={() => openPlaylist(playlistLink.url)}
+              android_ripple={{ color: colors.ripple }}
+              style={[
+                styles.primaryButton,
+                { backgroundColor: colors.surfaceContainerHigh, borderWidth: 1, borderColor: colors.outlineVariant },
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Get whole playlist"
+            >
+              <View style={styles.buttonContent}>
+                <Ionicons name="list-outline" size={20} color={colors.textPrimary} />
+                <Text style={[typography.labelLarge, styles.buttonText, { color: colors.textPrimary }]}>
+                  Get whole playlist
+                </Text>
+              </View>
+            </Pressable>
+          )}
+
+          {playlist && (
+            <PlaylistPicker
+              key={playlist.sourceUrl}
+              playlist={playlist}
+              initialQuality={playlistQuality}
+              busy={startingBatch}
+              onDownload={handleDownloadPlaylist}
+              onClose={() => setPlaylist(null)}
+            />
+          )}
 
           {/* 7. RESOLVED VIDEO PREVIEW CARD (Visible after extraction) */}
           {resolvedMedia && (
@@ -1034,6 +1145,21 @@ export default function HomeScreen() {
             setSelectedFormat(null);
             router.navigate('/(tabs)/queue');
           }
+        }}
+      />
+
+      <ConfirmDialog
+        visible={!!pendingBatch}
+        title="Gallery Permission Needed"
+        message="ClipSave needs access to your media library to save downloaded videos to your device Gallery album. You can still download directly to app storage."
+        icon="images-outline"
+        cancelText="Cancel"
+        confirmText="Download Anyway"
+        onCancel={() => setPendingBatch(null)}
+        onConfirm={() => {
+          const batch = pendingBatch;
+          setPendingBatch(null);
+          if (batch) queueBatch(batch.videos, batch.quality);
         }}
       />
 

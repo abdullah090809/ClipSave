@@ -1,5 +1,6 @@
 import type { AppSettings, DownloadJob, ResolvedMedia } from '../types';
 import type { UrlValidationResult } from '../utils/urlValidator';
+import { detectPlaylist } from '../utils/urlValidator';
 import { pickFormatForPreference, preferredQualityFor } from '../utils/qualityPreference';
 
 /**
@@ -47,6 +48,11 @@ export async function runQuickDownload(
 
   const url = deps.extractUrl(sharedText);
   if (!url) return fail('no_link', 'No video link was found in what you shared.');
+
+  const list = detectPlaylist(url);
+  if (list && !list.hasVideo) {
+    return fail('unsupported', 'This link is a list of videos. Open ClipSave and paste it there to choose which to save.');
+  }
 
   const validation = deps.validateUrl(url);
   if (!validation.isValid || !validation.normalizedUrl) {

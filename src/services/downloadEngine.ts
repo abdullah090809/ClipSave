@@ -1,8 +1,9 @@
 import { AppState, AppStateStatus } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
-import { DownloadJob, ResolvedMedia } from '../types';
+import { DownloadJob, PlaylistVideo, ResolvedMedia, ResolveError } from '../types';
 import {
   addJobToQueue,
+  addJobsToQueue,
   updateJobInQueue,
   removeJobFromQueue,
   getQueue,
@@ -23,10 +24,43 @@ import {
   notifyDownloadCompleted,
   dismissDownloadNotification,
   requestNotificationPermissions,
+  keepAwakeForBatch,
 } from './notificationManager';
 import { formatBytes, formatSpeed } from '../utils/formatters';
+import { pickFormatForPreference } from '../utils/qualityPreference';
+import { resolveMediaUrl } from './apiClient';
 
 const activeDownloadSessions = new Map<string, FileSystem.DownloadResumable>();
+
+/**
+ * Jobs that took a download slot but may not have a session yet, for example while their link is
+ * being looked up. Without this, several jobs could start in the same free slot.
+ */
+const claimedSlots = new Set<string>();
+
+/** Slots in use. A paused download gives its slot to the next one waiting. */
+function usedSlots(exceptJobId?: string): number {
+  const ids = new Set(claimedSlots);
+  if (activeDownloadSessions.size > 0) {
+    const paused = new Set(getQueue().filter((j) => j.state === 'PAUSED').map((j) => j.id));
+    for (const id of activeDownloadSessions.keys()) {
+      if (!paused.has(id)) ids.add(id);
+    }
+  }
+  if (exceptJobId) ids.delete(exceptJobId);
+  return ids.size;
+}
+
+/** Holds a slot while `work` runs, then lets the next waiting job start. */
+function runInSlot(jobId: string, work: () => Promise<void>): void {
+  claimedSlots.add(jobId);
+  work()
+    .catch(() => {})
+    .finally(() => {
+      claimedSlots.delete(jobId);
+      processNextQueuedJob().catch(() => {});
+    });
+}
 
 /**
  * Determines whether a given job supports HTTP Range resumable streaming.
@@ -94,37 +128,193 @@ export function getActiveDownloadSessionsCount(): number {
 
 export function _resetActiveSessionsForTesting(): void {
   activeDownloadSessions.clear();
+  claimedSlots.clear();
+  nextLookupAt = 0;
+}
+
+/** The job that has waited longest. Of jobs added at the same moment, the one lowest in the list. */
+function nextWaitingJob(): DownloadJob | undefined {
+  let next: DownloadJob | undefined;
+  for (const job of getQueue()) {
+    if (job.state !== 'QUEUED' || claimedSlots.has(job.id)) continue;
+    if (!next || job.createdAt <= next.createdAt) next = job;
+  }
+  return next;
 }
 
 export async function processNextQueuedJob(): Promise<void> {
   const settings = await getSettings();
   const maxConcurrency = Math.max(1, settings.maxConcurrentDownloads || 2);
-  if (activeDownloadSessions.size >= maxConcurrency) {
-    return;
-  }
 
-  const queue = getQueue();
-  // Find the earliest job in QUEUED state (queue is ordered newest first, reverse to find oldest)
-  const nextJob = queue.slice().reverse().find((j) => j.state === 'QUEUED');
-  if (!nextJob) {
-    return;
+  // Fill every free slot: after adding a playlist there can be more than one.
+  while (usedSlots() < maxConcurrency) {
+    const nextJob = nextWaitingJob();
+    if (!nextJob) {
+      if (usedSlots() === 0) keepAwakeForBatch(false);
+      return;
+    }
+    if (nextJob.media.batchQuality) keepAwakeForBatch(true);
+    runInSlot(nextJob.id, () => runWaitingJob(nextJob));
+  }
+}
+
+async function runWaitingJob(waiting: DownloadJob): Promise<void> {
+  let job = waiting;
+  if (job.media.needsResolve) {
+    updateJobInQueue(job.id, { state: 'RESOLVING', statusMessage: 'Getting download link...' });
+    const ready = await lookUpDownloadLink(job.id);
+    if (!ready) return;
+    job = ready;
   }
 
   const safeName = sanitizeFilename(
-    nextJob.media.title,
-    `ClipSave_${nextJob.media.platform || 'media'}`,
-    nextJob.media.format || 'mp4'
+    job.media.title,
+    `ClipSave_${job.media.platform || 'media'}`,
+    job.media.format || 'mp4'
   );
-  const tempPath = nextJob.tempFilePath || `${DOWNLOADS_TEMP_DIR}${nextJob.id}.tmp`;
+  const tempPath = job.tempFilePath || `${DOWNLOADS_TEMP_DIR}${job.id}.tmp`;
+  const canResume = isResumeSupported(job) && job.bytesDownloaded > 0;
 
-  const canResume = isResumeSupported(nextJob) && nextJob.bytesDownloaded > 0;
-
-  updateJobInQueue(nextJob.id, {
+  updateJobInQueue(job.id, {
     state: 'DOWNLOADING',
     statusMessage: canResume ? 'Resuming media download...' : 'Connecting to media server...',
   });
 
-  executeDownloadStream(nextJob.id, nextJob.media.mediaUrl, tempPath, safeName, canResume);
+  await executeDownloadStream(job.id, job.media.mediaUrl, tempPath, safeName, canResume);
+}
+
+/** Continues jobs that were still waiting when the app was closed. */
+export async function resumeWaitingDownloads(): Promise<void> {
+  if (!nextWaitingJob()) return;
+  await ensureTempDirectory();
+  await processNextQueuedJob();
+}
+
+/** The server allows 30 lookups a minute per person, so a batch stays below that. */
+const LOOKUP_SPACING_MS = 2500;
+const LOOKUP_ATTEMPTS = 3;
+const LOOKUP_RETRY_WAIT_MS = 20000;
+let nextLookupAt = 0;
+
+/**
+ * Looks up the download link of a playlist job, right before it downloads.
+ * Returns null when the job must not go on: it failed, or was paused or removed meanwhile.
+ */
+async function lookUpDownloadLink(jobId: string): Promise<DownloadJob | null> {
+  const current = () => getQueue().find((j) => j.id === jobId && j.state === 'RESOLVING') ?? null;
+  const waitWhileCurrent = async (ms: number) => {
+    const until = Date.now() + ms;
+    while (current() && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(500, until - Date.now())));
+    }
+  };
+
+  for (let attempt = 1; ; attempt++) {
+    const startAt = Math.max(Date.now(), nextLookupAt);
+    nextLookupAt = startAt + LOOKUP_SPACING_MS;
+    if (startAt > Date.now()) await waitWhileCurrent(startAt - Date.now());
+
+    const job = current();
+    if (!job) return null;
+
+    try {
+      const found = await resolveMediaUrl(job.media.sourceUrl);
+      if (!current()) return null;
+      const format = pickFormatForPreference(found.availableFormats, job.media.batchQuality);
+      const media: ResolvedMedia = {
+        ...found,
+        ...(format
+          ? {
+              id: `${found.id}_${format.id}`,
+              mediaUrl: format.mediaUrl,
+              audioUrl: format.audioUrl,
+              format: format.extension,
+              quality: format.quality,
+              estimatedSizeBytes: format.estimatedSizeBytes ?? found.estimatedSizeBytes,
+            }
+          : {}),
+        thumbnailUrl: found.thumbnailUrl ?? job.media.thumbnailUrl,
+        // Only needed to choose the quality. Up to 200 jobs are saved, so keep them small.
+        availableFormats: undefined,
+        batchQuality: job.media.batchQuality,
+      };
+      updateJobInQueue(jobId, {
+        media,
+        totalBytes: media.estimatedSizeBytes,
+        supportsResume: isResumeSupported({ media }),
+      });
+      return current();
+    } catch (error) {
+      if (!current()) return null;
+      const err = error as Partial<ResolveError> | null;
+      if (err?.isRetryable && attempt < LOOKUP_ATTEMPTS) {
+        updateJobInQueue(jobId, { statusMessage: 'Could not get the link yet. Trying again soon...' });
+        await waitWhileCurrent(LOOKUP_RETRY_WAIT_MS * attempt);
+        continue;
+      }
+      updateJobInQueue(jobId, {
+        state: 'FAILED',
+        statusMessage: 'Could not get this video',
+        errorMessage: err?.message || 'This video could not be opened. It may be private or deleted.',
+        isRetryable: true,
+      });
+      return null;
+    }
+  }
+}
+
+/**
+ * Queues videos from a playlist or collection. They download in list order, as many at a time as
+ * the settings allow. Returns the number of videos added.
+ */
+export async function startBatchDownload(
+  videos: PlaylistVideo[],
+  platform: 'tiktok' | 'youtube',
+  quality: string
+): Promise<number> {
+  if (videos.length === 0) return 0;
+  await ensureTempDirectory();
+  requestNotificationPermissions().catch(() => {});
+
+  const now = Date.now();
+  const batchId = `${now}_${Math.random().toString(36).substring(2, 7)}`;
+  const jobs = videos.map((video, index): DownloadJob => {
+    const id = `job_${batchId}_${index}`;
+    // One millisecond apart, so the first video in the list is also the first to download.
+    const createdAt = new Date(now + index).toISOString();
+    return {
+      id,
+      sourceUrl: video.url,
+      media: {
+        id: video.id,
+        sourceUrl: video.url,
+        platform,
+        title: video.title,
+        author: video.author,
+        authorUsername: video.authorUsername,
+        durationSeconds: video.durationSeconds,
+        thumbnailUrl: video.thumbnailUrl,
+        mediaUrl: '',
+        format: quality === 'audio' ? 'mp3' : 'mp4',
+        quality,
+        isCleanSourceVerified: false,
+        batchQuality: quality,
+        needsResolve: true,
+      },
+      state: 'QUEUED',
+      bytesDownloaded: 0,
+      statusMessage: 'Waiting in queue...',
+      retryCount: 0,
+      supportsResume: false,
+      tempFilePath: `${DOWNLOADS_TEMP_DIR}${id}.tmp`,
+      createdAt,
+      updatedAt: createdAt,
+    };
+  });
+
+  addJobsToQueue(jobs);
+  await processNextQueuedJob();
+  return jobs.length;
 }
 
 export async function startDownload(media: ResolvedMedia): Promise<string> {
@@ -135,7 +325,7 @@ export async function startDownload(media: ResolvedMedia): Promise<string> {
 
   const settings = await getSettings();
   const maxConcurrency = Math.max(1, settings.maxConcurrentDownloads || 2);
-  const isSlotAvailable = activeDownloadSessions.size < maxConcurrency;
+  const isSlotAvailable = usedSlots() < maxConcurrency;
 
   const jobId = `job_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const safeName = sanitizeFilename(
@@ -164,7 +354,7 @@ export async function startDownload(media: ResolvedMedia): Promise<string> {
   addJobToQueue(newJob);
 
   if (isSlotAvailable) {
-    executeDownloadStream(jobId, media.mediaUrl, tempPath, safeName, false);
+    runInSlot(jobId, () => executeDownloadStream(jobId, media.mediaUrl, tempPath, safeName, false));
   }
   return jobId;
 }
@@ -218,7 +408,16 @@ async function finalizeSuccessfulDownload(
     });
   }
 
-  notifyDownloadCompleted(jobId, currentJob?.media.title || safeFilename).catch(() => {});
+  if (currentJob?.media.batchQuality) {
+    // One notification at the end of a playlist, not one per video.
+    dismissDownloadNotification(jobId).catch(() => {});
+    const moreToCome = getQueue().some(
+      (j) => j.id !== jobId && j.media.batchQuality && ['QUEUED', 'RESOLVING', 'DOWNLOADING', 'FINALIZING'].includes(j.state)
+    );
+    if (!moreToCome) notifyDownloadCompleted(jobId, 'Your list of videos').catch(() => {});
+  } else {
+    notifyDownloadCompleted(jobId, currentJob?.media.title || safeFilename).catch(() => {});
+  }
 
   updateJobInQueue(jobId, {
     state: 'COMPLETED',
@@ -879,6 +1078,7 @@ async function executeResumeStream(
         errorMessage: `Server returned HTTP status ${result?.status ?? 'unknown'}.`,
         isRetryable: true,
       });
+      processNextQueuedJob().catch(() => {});
       return;
     }
 
@@ -896,13 +1096,20 @@ async function executeResumeStream(
       errorMessage: err?.message || 'An unexpected error occurred during resumed download.',
       isRetryable: true,
     });
+    processNextQueuedJob().catch(() => {});
   }
 }
 
 export async function pauseDownload(jobId: string): Promise<boolean> {
   dismissDownloadNotification(jobId).catch(() => {});
   const session = activeDownloadSessions.get(jobId);
-  if (!session) return false;
+  if (!session) {
+    // Still waiting for its turn or for its link: nothing is running yet, so just hold it.
+    const state = getQueue().find((j) => j.id === jobId)?.state;
+    if (state !== 'QUEUED' && state !== 'RESOLVING') return false;
+    updateJobInQueue(jobId, { state: 'PAUSED', statusMessage: 'Paused by user' });
+    return true;
+  }
 
   try {
     updateJobInQueue(jobId, {
@@ -920,6 +1127,12 @@ export async function pauseDownload(jobId: string): Promise<boolean> {
 export async function resumeDownload(jobId: string): Promise<boolean> {
   const job = getQueue().find((j) => j.id === jobId);
   if (!job) return false;
+
+  if (job.media.needsResolve) {
+    updateJobInQueue(jobId, { state: 'QUEUED', statusMessage: 'Waiting in queue...', errorMessage: undefined });
+    processNextQueuedJob().catch(() => {});
+    return true;
+  }
 
   const session = activeDownloadSessions.get(jobId);
   const safeName = sanitizeFilename(job.media.title);
@@ -1011,6 +1224,14 @@ export async function removeDownloadJob(jobId: string): Promise<void> {
   processNextQueuedJob().catch(() => {});
 }
 
+/** Empties the queue. Waiting jobs go first, so none of them starts while the others are removed. */
+export async function removeAllDownloadJobs(): Promise<void> {
+  const jobs = getQueue();
+  const isWaiting = (j: DownloadJob) => j.state === 'QUEUED' || j.state === 'RESOLVING';
+  for (const job of jobs.filter(isWaiting)) updateJobInQueue(job.id, { state: 'CANCELLED' });
+  for (const job of jobs) await removeDownloadJob(job.id);
+}
+
 export async function retryDownload(jobId: string, automatic: boolean = false): Promise<void> {
   const job = getQueue().find((j) => j.id === jobId);
   if (!job) return;
@@ -1018,7 +1239,7 @@ export async function retryDownload(jobId: string, automatic: boolean = false): 
 
   const settings = await getSettings();
   const maxConcurrency = Math.max(1, settings.maxConcurrentDownloads || 2);
-  const isSlotAvailable = activeDownloadSessions.size < maxConcurrency;
+  const isSlotAvailable = usedSlots(jobId) < maxConcurrency;
 
   const retryCount = (job.retryCount || 0) + 1;
   const safeName = sanitizeFilename(job.media.title);
@@ -1039,6 +1260,23 @@ export async function retryDownload(jobId: string, automatic: boolean = false): 
     } catch {
       preservedBytes = 0;
     }
+  }
+
+  // Playlist videos start over with a new link, because the old one may have expired. YouTube
+  // downloads that already have bytes on disk fetch their own new link and continue.
+  const continuesYouTube = job.media.platform === 'youtube' && preservedBytes > 0;
+  if (job.media.needsResolve || (job.media.batchQuality && !automatic && !continuesYouTube)) {
+    updateJobInQueue(jobId, {
+      state: 'QUEUED',
+      media: { ...job.media, needsResolve: true },
+      statusMessage: 'Waiting in queue...',
+      errorMessage: undefined,
+      retryCount,
+      bytesDownloaded: 0,
+      supportsResume: false,
+    });
+    processNextQueuedJob().catch(() => {});
+    return;
   }
 
   updateJobInQueue(jobId, {
@@ -1066,7 +1304,7 @@ if (typeof AppState?.addEventListener === 'function') {
       const queue = getQueue();
       // Look for active downloading jobs whose network connection dropped while backgrounded
       const droppedJobs = queue.filter(
-        (j) => j.state === 'DOWNLOADING' && !activeDownloadSessions.has(j.id) && !autoRetryPending.has(j.id)
+        (j) => j.state === 'DOWNLOADING' && !activeDownloadSessions.has(j.id) && !claimedSlots.has(j.id) && !autoRetryPending.has(j.id)
       );
       for (const dropped of droppedJobs) {
         resumeDownload(dropped.id).catch(() => {});

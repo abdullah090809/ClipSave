@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     MAX_CONCURRENT_STREAMS: int = 10
     MAX_BODY_BYTES: int = 1048576
     CHUNK_SIZE_BYTES: int = 262144
+    MAX_PLAYLIST_VIDEOS: int = 200
     
     ENABLE_MOCK_EXTRACTOR: bool = False
     YT_PROXY: str | None = None

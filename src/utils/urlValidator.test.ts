@@ -2,6 +2,7 @@ import {
   extractAndValidateTikTokUrl,
   validateMediaUrl,
   detectPlatform,
+  detectPlaylist,
 } from './urlValidator';
 
 describe('extractAndValidateTikTokUrl', () => {
@@ -207,5 +208,30 @@ describe('validateMediaUrl', () => {
     const resRoot = validateMediaUrl(root);
     expect(resRoot.isValid).toBe(false);
     expect(resRoot.errorMessage).toContain('Please provide a link to a specific Facebook');
+  });
+});
+
+describe('detectPlaylist', () => {
+  const yt = 'https://www.youtube.com/playlist?list=PLabc123';
+
+  test.each([
+    [yt, yt, false],
+    ['https://youtube.com/playlist?list=PLabc123&si=zzz', yt, false],
+    ['Watch this https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc123', yt, true],
+    ['https://youtu.be/dQw4w9WgXcQ?list=PLabc123', yt, true],
+    ['https://www.tiktok.com/@user/collection/My%20moves-7371330159376370462?lang=en',
+      'https://www.tiktok.com/@user/collection/My%20moves-7371330159376370462', false],
+  ])('finds the list in %s', (input, url, hasVideo) => {
+    expect(detectPlaylist(input)).toMatchObject({ url, hasVideo });
+  });
+
+  test.each([
+    '', 'hello', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'https://www.tiktok.com/@user/video/123',
+    'https://vm.tiktok.com/ZTR45GpSF/', 'https://evil.com/playlist?list=PLabc123',
+    'https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ',
+    'https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=WL',
+    `${yt} ${yt}`,
+  ])('is not a list: %s', (input) => {
+    expect(detectPlaylist(input)).toBeNull();
   });
 });

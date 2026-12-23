@@ -40,6 +40,30 @@ class ResolvedMediaResponse(BaseModel):
     isCleanSourceVerified: bool = False
 
 
+class PlaylistVideo(BaseModel):
+    """One video in a list. Its download link is looked up later, with /v1/resolve."""
+    id: str
+    url: str
+    title: str
+    author: str
+    authorUsername: Optional[str] = None
+    durationSeconds: Optional[float] = None
+    thumbnailUrl: Optional[str] = None
+
+
+class PlaylistResponse(BaseModel):
+    """The videos in a public TikTok collection or YouTube playlist."""
+    id: str
+    sourceUrl: str
+    platform: str # 'tiktok' | 'youtube'
+    title: str
+    author: Optional[str] = None
+    videos: List[PlaylistVideo]
+    unavailableCount: int = 0 # private or deleted videos that were left out
+    truncated: bool = False # the list has more than maxVideos videos
+    maxVideos: int
+
+
 class ErrorResponse(BaseModel):
     """Machine-readable error envelope."""
     code: str

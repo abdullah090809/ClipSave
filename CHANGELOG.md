@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- TikTok collections and YouTube playlists: choose videos from the list, pick one quality, and download them as a batch. Needs the matching backend (`POST /v1/playlist`).
 - YouTube 720p/1080p (H.264) and audio-only (M4A): the app downloads the separate video and audio streams in 4 MB ranged pieces and joins them on the phone with a small native Android module (`modules/clipsave-muxer`, uses MediaMuxer, no re-encoding).
 - Free-storage check before HD downloads (needs about 2.1x the file size while joining).
 

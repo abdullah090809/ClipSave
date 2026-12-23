@@ -441,7 +441,9 @@ def _run_ytdlp_extract(url: str) -> Dict[str, Any]:
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
-        "extract_flat": False,
+        # Videos inside a list are not opened. A TikTok short link can turn out to be a collection.
+        "extract_flat": "in_playlist",
+        "playlistend": 50,
         "noplaylist": True,
         "socket_timeout": 15,
         "check_formats": False,
@@ -876,6 +878,12 @@ async def extract_media_metadata(url: str, base_url: Optional[str] = None) -> Re
         )
 
     extractor_key = str(info.get("extractor_key") or "").lower()
+    if extractor_key == "tiktokcollection":
+        raise ExtractionError(
+            code="IS_PLAYLIST",
+            message="This link is a TikTok collection. Open it in ClipSave to choose videos.",
+            status_code=409,
+        )
     if "youtube" in extractor_key or "youtube.com" in url.lower() or "youtu.be" in url.lower():
         detected_platform = "youtube"
     elif "instagram" in extractor_key or "instagram.com" in url.lower() or "instagr.am" in url.lower() or "ddinstagram.com" in url.lower():

@@ -1,6 +1,6 @@
-import { ResolvedMedia, ResolveError } from '../types';
+import { AppSettings, ResolvedMedia, ResolvedPlaylist, ResolveError } from '../types';
 import { getSettings } from '../storage/settingsStore';
-import { resolveMockTikTokUrl } from './mockResolver';
+import { resolveMockPlaylist, resolveMockTikTokUrl } from './mockResolver';
 import { detectPlatform } from '../utils/urlValidator';
 import { resolveYouTubeOnDevice, YOUTUBE_BACKEND_FALLBACK } from './youtubeLocal';
 
@@ -97,31 +97,18 @@ export async function checkAndWarmBackend(): Promise<{ awake: boolean; wokeUp: b
   }
 }
 
-export async function resolveTikTokUrl(
+/**
+ * Sends a link to the backend and returns its JSON answer. Wakes a sleeping server first.
+ * Every failure is thrown as a ResolveError.
+ */
+async function postLinkToBackend(
+  path: '/v1/resolve' | '/v1/playlist',
   url: string,
+  settings: AppSettings,
   onStatusUpdate?: (status: string) => void
-): Promise<ResolvedMedia> {
-  const settings = await getSettings();
-
-  if (settings.useMockResolver) {
-    return resolveMockTikTokUrl(url);
-  }
-
-  // YouTube blocks datacenter IPs, so resolve it on the phone using the user's own connection.
-  if (detectPlatform(url).platform === 'youtube') {
-    onStatusUpdate?.('Resolving on your device...');
-    try {
-      return await resolveYouTubeOnDevice(url);
-    } catch (localErr: any) {
-      if (!YOUTUBE_BACKEND_FALLBACK) {
-        throw localErr;
-      }
-      onStatusUpdate?.('Trying server...');
-    }
-  }
-
+): Promise<any> {
   const baseUrl = settings.backendBaseUrl.replace(/\/$/, '');
-  const endpoint = `${baseUrl}/v1/resolve`;
+  const endpoint = `${baseUrl}${path}`;
   const subdomain = extractSnapDeploySubdomain(baseUrl);
 
   const executeResolve = async (signal?: AbortSignal): Promise<Response> => {
@@ -240,39 +227,7 @@ export async function resolveTikTokUrl(
       throw err;
     }
 
-    if (!data || !data.mediaUrl) {
-      throw {
-        code: 'MALFORMED_METADATA',
-        message: 'Resolver returned incomplete media information.',
-        isRetryable: true,
-      } as ResolveError;
-    }
-
-    let mediaUrl: string = data.mediaUrl;
-    // Ensure mediaUrl uses HTTPS for public hosts to satisfy Android NetworkSecurityPolicy
-    if (mediaUrl && mediaUrl.startsWith('http://') && !mediaUrl.includes('127.0.0.1') && !mediaUrl.includes('localhost')) {
-      mediaUrl = mediaUrl.replace(/^http:\/\//i, 'https://');
-    }
-
-    return {
-      id: String(data.id || Date.now()),
-      sourceUrl: url,
-      platform: data.platform || (detectPlatform(url).platform !== 'generic' ? detectPlatform(url).platform : 'tiktok'),
-      title: data.title || 'Untitled Video',
-      author: data.author || 'Unknown Creator',
-      authorUsername: data.authorUsername,
-      durationSeconds: data.durationSeconds,
-      thumbnailUrl: data.thumbnailUrl,
-      mediaUrl,
-      directMediaUrl: data.directMediaUrl,
-      httpHeaders: data.httpHeaders,
-      estimatedSizeBytes: data.estimatedSizeBytes,
-      format: data.format || 'mp4',
-      quality: data.quality || '1080p',
-      availableFormats: data.availableFormats || [],
-      expiresAt: data.expiresAt,
-      isCleanSourceVerified: !!data.isCleanSourceVerified,
-    };
+    return data;
   } catch (error: any) {
     if (error.code && error.message) {
       throw error;
@@ -295,6 +250,119 @@ export async function resolveTikTokUrl(
       isRetryable: true,
     } as ResolveError;
   }
+}
+
+export async function resolveTikTokUrl(
+  url: string,
+  onStatusUpdate?: (status: string) => void
+): Promise<ResolvedMedia> {
+  const settings = await getSettings();
+
+  if (settings.useMockResolver) {
+    return resolveMockTikTokUrl(url);
+  }
+
+  // YouTube blocks datacenter IPs, so resolve it on the phone using the user's own connection.
+  if (detectPlatform(url).platform === 'youtube') {
+    onStatusUpdate?.('Resolving on your device...');
+    try {
+      return await resolveYouTubeOnDevice(url);
+    } catch (localErr: any) {
+      if (!YOUTUBE_BACKEND_FALLBACK) {
+        throw localErr;
+      }
+      onStatusUpdate?.('Trying server...');
+    }
+  }
+
+  const data = await postLinkToBackend('/v1/resolve', url, settings, onStatusUpdate);
+
+  if (!data || !data.mediaUrl) {
+    throw {
+      code: 'MALFORMED_METADATA',
+      message: 'Resolver returned incomplete media information.',
+      isRetryable: true,
+    } as ResolveError;
+  }
+
+  let mediaUrl: string = data.mediaUrl;
+  // Ensure mediaUrl uses HTTPS for public hosts to satisfy Android NetworkSecurityPolicy
+  if (mediaUrl && mediaUrl.startsWith('http://') && !mediaUrl.includes('127.0.0.1') && !mediaUrl.includes('localhost')) {
+    mediaUrl = mediaUrl.replace(/^http:\/\//i, 'https://');
+  }
+
+  return {
+    id: String(data.id || Date.now()),
+    sourceUrl: url,
+    platform: data.platform || (detectPlatform(url).platform !== 'generic' ? detectPlatform(url).platform : 'tiktok'),
+    title: data.title || 'Untitled Video',
+    author: data.author || 'Unknown Creator',
+    authorUsername: data.authorUsername,
+    durationSeconds: data.durationSeconds,
+    thumbnailUrl: data.thumbnailUrl,
+    mediaUrl,
+    directMediaUrl: data.directMediaUrl,
+    httpHeaders: data.httpHeaders,
+    estimatedSizeBytes: data.estimatedSizeBytes,
+    format: data.format || 'mp4',
+    quality: data.quality || '1080p',
+    availableFormats: data.availableFormats || [],
+    expiresAt: data.expiresAt,
+    isCleanSourceVerified: !!data.isCleanSourceVerified,
+  };
+}
+
+/** Reads the videos in a public TikTok collection or YouTube playlist. */
+export async function fetchPlaylist(
+  url: string,
+  onStatusUpdate?: (status: string) => void
+): Promise<ResolvedPlaylist> {
+  const settings = await getSettings();
+  if (settings.useMockResolver) return resolveMockPlaylist(url);
+
+  let data: any;
+  try {
+    data = await postLinkToBackend('/v1/playlist', url, settings, onStatusUpdate);
+  } catch (error) {
+    const err = error as ResolveError;
+    if (err.code === 'HTTP_404') {
+      // A server from before this feature has no such address.
+      throw {
+        ...err,
+        code: 'BACKEND_OUTDATED',
+        message: 'Your ClipSave server does not support playlists yet. Update the server and try again.',
+      } as ResolveError;
+    }
+    throw err;
+  }
+
+  if (!data || !Array.isArray(data.videos) || data.videos.length === 0) {
+    throw {
+      code: 'MALFORMED_METADATA',
+      message: 'The server returned an empty list.',
+      isRetryable: true,
+    } as ResolveError;
+  }
+
+  return {
+    id: String(data.id || ''),
+    sourceUrl: url,
+    platform: data.platform === 'youtube' ? 'youtube' : 'tiktok',
+    title: data.title || 'Video list',
+    author: data.author || undefined,
+    videos: data.videos.map((v: any) => ({
+      id: String(v.id),
+      url: v.url,
+      title: v.title || 'Untitled video',
+      author: v.author || 'Unknown creator',
+      authorUsername: v.authorUsername || undefined,
+      durationSeconds: v.durationSeconds || undefined,
+      thumbnailUrl: v.thumbnailUrl || undefined,
+    })),
+    unavailableCount: data.unavailableCount || 0,
+    truncated: !!data.truncated,
+    maxVideos: data.maxVideos || data.videos.length,
+  };
 }
 
 export const resolveMediaUrl = resolveTikTokUrl;

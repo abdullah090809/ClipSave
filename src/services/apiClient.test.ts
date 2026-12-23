@@ -1,4 +1,4 @@
-import { resolveTikTokUrl, extractSnapDeploySubdomain } from './apiClient';
+import { resolveTikTokUrl, fetchPlaylist, extractSnapDeploySubdomain } from './apiClient';
 import { saveSettings } from '../storage/settingsStore';
 
 describe('apiClient', () => {
@@ -76,5 +76,38 @@ describe('apiClient', () => {
     expect(media.title).toContain('Facebook Reel');
     expect(media.availableFormats).toBeDefined();
     expect(media.availableFormats!.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('fetchPlaylist', () => {
+  const url = 'https://www.youtube.com/playlist?list=PLabc123';
+  const realFetch = globalThis.fetch;
+  const answer = (status: number, body: unknown) => {
+    globalThis.fetch = jest.fn(async () => ({ ok: status < 400, status, headers: { get: () => null }, json: async () => body })) as any;
+  };
+
+  beforeEach(async () => {
+    await saveSettings({ useMockResolver: false, backendBaseUrl: 'https://api.example.com' });
+  });
+  afterEach(async () => {
+    globalThis.fetch = realFetch;
+    await saveSettings({ useMockResolver: true });
+  });
+
+  test('returns the videos in the list', async () => {
+    answer(200, { id: 'PLabc123', platform: 'youtube', title: 'Mine', videos: [{ id: 'a', url: 'https://y/a', title: 'One', author: 'Me' }], truncated: true, maxVideos: 200 });
+    const list = await fetchPlaylist(url);
+    expect((globalThis.fetch as jest.Mock).mock.calls[0][0]).toBe('https://api.example.com/v1/playlist');
+    expect(list).toMatchObject({ title: 'Mine', truncated: true, videos: [{ id: 'a', title: 'One' }] });
+  });
+
+  test('explains that the server needs an update', async () => {
+    answer(404, { detail: 'Not Found' });
+    await expect(fetchPlaylist(url)).rejects.toMatchObject({ code: 'BACKEND_OUTDATED' });
+  });
+
+  test('passes on why a list cannot be opened', async () => {
+    answer(403, { detail: { code: 'PLAYLIST_PRIVATE', message: 'This list is private.' } });
+    await expect(fetchPlaylist(url)).rejects.toMatchObject({ code: 'PLAYLIST_PRIVATE', message: 'This list is private.' });
   });
 });

@@ -39,6 +39,53 @@ ALLOWED_FACEBOOK_HOSTS = {
 MAX_URL_LENGTH = 2048
 
 
+# Personal YouTube lists that only their owner can open: Watch later, Liked videos, Liked music, History
+PRIVATE_YOUTUBE_LISTS = {"WL", "LL", "LM", "HL"}
+
+
+def validate_playlist_url(raw_url: str) -> Tuple[bool, str, str, str]:
+    """
+    Validate a link to a TikTok collection or YouTube playlist. TikTok short links are accepted,
+    because they can lead to a collection.
+    Returns: (is_valid, canonical_url, platform, error_message)
+    """
+    # Same host, scheme, port and credential checks as single videos. "/playlist" has no video ID,
+    # so for YouTube they run on a video link with the same host.
+    if not raw_url or not isinstance(raw_url, str):
+        return False, "", "", "URL must be a non-empty string."
+    url = raw_url.strip()
+    try:
+        parsed = urlparse(url)
+        hostname = (parsed.hostname or "").lower()
+        to_check = parsed._replace(path="/watch", query="v=check").geturl() if hostname in ALLOWED_YOUTUBE_HOSTS else url
+    except ValueError:
+        return False, "", "", "URL parsing failed."
+    if len(url) > MAX_URL_LENGTH:
+        return False, "", "", "URL exceeds maximum permitted length."
+    is_valid, _, platform, err_msg = validate_media_url(to_check)
+    if not is_valid:
+        return False, "", platform, err_msg
+
+    if platform == "youtube":
+        list_id = (parse_qs(parsed.query).get("list") or [""])[0]
+        if not re.fullmatch(r"[\w-]{2,100}", list_id):
+            return False, "", platform, "This YouTube link does not contain a playlist."
+        if list_id in PRIVATE_YOUTUBE_LISTS:
+            return False, "", platform, "This playlist is private to your YouTube account and cannot be opened."
+        if list_id.startswith("RD"):
+            return False, "", platform, "YouTube Mixes are endless and cannot be downloaded as a list."
+        return True, f"https://www.youtube.com/playlist?list={list_id}", platform, ""
+
+    if platform == "tiktok":
+        if hostname in ("vm.tiktok.com", "vt.tiktok.com") or parsed.path.startswith("/t/"):
+            return True, url, platform, ""
+        match = re.fullmatch(r"/@[\w.-]+/collection/[^/]+-\d+/?", parsed.path)
+        if match and hostname in ("tiktok.com", "www.tiktok.com", "m.tiktok.com"):
+            return True, f"https://www.tiktok.com{parsed.path}", platform, ""
+
+    return False, "", platform, "Only TikTok collections and YouTube playlists can be opened as a list."
+
+
 def validate_media_url(raw_url: str) -> Tuple[bool, str, str, str]:
     """
     Validate and detect platform for media URLs (YouTube, TikTok, and future platforms).

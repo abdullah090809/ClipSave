@@ -104,6 +104,55 @@ export function detectPlatform(rawInput: string): { platform: SupportedPlatform;
   return { platform: 'generic' };
 }
 
+export interface PlaylistLink {
+  platform: 'tiktok' | 'youtube';
+  url: string;
+  /** The link also points at one video in the list (youtube.com/watch?v=...&list=...). */
+  hasVideo: boolean;
+}
+
+/**
+ * Recognises a TikTok collection or YouTube playlist link. Returns null for anything else.
+ * TikTok short links (vm.tiktok.com) do not show where they lead; the server reports those.
+ */
+export function detectPlaylist(rawInput: string): PlaylistLink | null {
+  if (!rawInput || typeof rawInput !== 'string' || rawInput.length > MAX_URL_LENGTH) return null;
+  const trimmed = rawInput.trim();
+  const links = trimmed.match(/https?:\/\/[^\s]+/gi);
+  if (links && links.length > 1) return null;
+  const candidate = (links?.[0] ?? `https://${trimmed}`).replace(/[.,!?;:)>\]]+$/, '');
+
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password || (parsed.port && parsed.port !== '80' && parsed.port !== '443')) return null;
+  const hostname = parsed.hostname.toLowerCase();
+
+  if (ALLOWED_YOUTUBE_HOSTS.has(hostname)) {
+    const listId = parsed.searchParams.get('list');
+    if (!listId) return null;
+    const isVideo =
+      (hostname === 'youtu.be' && parsed.pathname.length > 1) ||
+      (parsed.pathname.startsWith('/watch') && parsed.searchParams.has('v'));
+    if (!isVideo && parsed.pathname.replace(/\/$/, '') !== '/playlist') return null;
+    // Endless Mixes (RD...) and personal lists such as Watch later cannot be opened: keep to the video.
+    if (isVideo && (listId.startsWith('RD') || ['WL', 'LL', 'LM', 'HL'].includes(listId))) return null;
+    return {
+      platform: 'youtube',
+      url: `https://www.youtube.com/playlist?list=${encodeURIComponent(listId)}`,
+      hasVideo: isVideo,
+    };
+  }
+
+  if (ALLOWED_TIKTOK_HOSTS.has(hostname) && /^\/@[\w.-]+\/collection\/[^/]+-\d+\/?$/.test(parsed.pathname)) {
+    return { platform: 'tiktok', url: `https://www.tiktok.com${parsed.pathname}`, hasVideo: false };
+  }
+  return null;
+}
+
 /**
  * Validates any supported media URL (YouTube Shorts, YouTube Videos, TikTok).
  * Cleanly extensible for upcoming Instagram and Facebook support.

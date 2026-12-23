@@ -103,6 +103,10 @@ export const loadQueueFromStorage = async (): Promise<DownloadJob[]> => {
               isRetryable: true,
             };
           }
+          // Was looking up its link: it goes back to waiting for its turn.
+          if (job.state === 'RESOLVING') {
+            return { ...job, state: 'QUEUED' as DownloadState, statusMessage: 'Waiting in queue...' };
+          }
           return job;
         });
       }
@@ -130,6 +134,13 @@ export const addJobToQueue = (job: DownloadJob): void => {
   } else {
     memoryJobs.unshift(job);
   }
+  notifyListeners(true);
+};
+
+/** Adds many jobs in one go, shown in the order given, with a single save and screen update. */
+export const addJobsToQueue = (jobs: DownloadJob[]): void => {
+  if (jobs.length === 0) return;
+  memoryJobs = [...jobs, ...memoryJobs];
   notifyListeners(true);
 };
 
