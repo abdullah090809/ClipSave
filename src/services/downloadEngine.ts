@@ -28,7 +28,7 @@ import {
 } from './notificationManager';
 import { formatBytes, formatSpeed } from '../utils/formatters';
 import { pickFormatForPreference } from '../utils/qualityPreference';
-import { resolveMediaUrl } from './apiClient';
+import { resolveMediaUrl, fetchPlaylist } from './apiClient';
 
 const activeDownloadSessions = new Map<string, FileSystem.DownloadResumable>();
 
@@ -323,7 +323,16 @@ async function lookUpDownloadLink(jobId: string): Promise<DownloadJob | null> {
       return current();
     } catch (error) {
       if (!current()) return null;
-      const err = error as Partial<ResolveError> | null;
+      let err = error as Partial<ResolveError> | null;
+      if (err?.code === 'IS_PLAYLIST') {
+        try {
+          await queueWholeList(job.media.sourceUrl, job.media.quality || '1080p', job.shareId);
+          removeJobFromQueue(jobId);
+          return null;
+        } catch (listError) {
+          err = listError as Partial<ResolveError>;
+        }
+      }
       if (err?.isRetryable && attempt < LOOKUP_ATTEMPTS) {
         updateJobInQueue(jobId, { statusMessage: 'Could not get the link yet. Trying again soon...' });
         await waitWhileCurrent(LOOKUP_RETRY_WAIT_MS * attempt);
@@ -350,7 +359,8 @@ async function lookUpDownloadLink(jobId: string): Promise<DownloadJob | null> {
 export async function startBatchDownload(
   videos: PlaylistVideo[],
   platform: 'tiktok' | 'youtube',
-  quality: string
+  quality: string,
+  shareId?: string
 ): Promise<number> {
   if (videos.length === 0) return 0;
   await ensureTempDirectory();
@@ -386,6 +396,7 @@ export async function startBatchDownload(
       statusMessage: 'Waiting in queue...',
       retryCount: 0,
       supportsResume: false,
+      shareId,
       tempFilePath: `${DOWNLOADS_TEMP_DIR}${id}.tmp`,
       createdAt,
       updatedAt: createdAt,
@@ -395,6 +406,12 @@ export async function startBatchDownload(
   addJobsToQueue(jobs);
   await processNextQueuedJob();
   return jobs.length;
+}
+
+/** Reads a shared collection or playlist and queues every video in it. */
+export async function queueWholeList(url: string, quality: string, shareId?: string): Promise<number> {
+  const list = await fetchPlaylist(url);
+  return startBatchDownload(list.videos, list.platform, quality, shareId);
 }
 
 export async function startDownload(media: ResolvedMedia, shareId?: string): Promise<string> {

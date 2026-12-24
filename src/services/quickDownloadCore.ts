@@ -20,6 +20,9 @@ export interface QuickDownloadDeps {
   /** Resolves when the job completes, fails, is stopped, or the wait times out. */
   waitForJob(jobId: string): Promise<Pick<DownloadJob, 'state' | 'errorMessage' | 'statusMessage'> | null>;
   notifyFailure(message: string): Promise<void>;
+  /** Queues every video of a collection or playlist. Returns how many were added. */
+  downloadList?(url: string, quality: string): Promise<number>;
+  notifyListStarted?(count: number): Promise<void>;
   /** Keeps a link whose lookup failed for a temporary reason, to try again later. */
   queueForRetry?(url: string, platform: ResolvedMedia['platform'], quality: string): Promise<void>;
 }
@@ -35,6 +38,7 @@ export type QuickDownloadFailure =
 
 export type QuickDownloadResult =
   | { ok: true; jobId: string; quality: string | undefined }
+  | { ok: true; listCount: number }
   | { ok: false; reason: QuickDownloadFailure; message: string };
 
 export async function runQuickDownload(
@@ -51,10 +55,29 @@ export async function runQuickDownload(
   const url = deps.extractUrl(sharedText);
   if (!url) return fail('no_link', 'No video link was found in what you shared.');
 
+  // A collection or playlist: there is no screen to choose videos on, so take all of them.
+  const downloadWholeList = async (
+    listUrl: string,
+    platform: ResolvedMedia['platform']
+  ): Promise<QuickDownloadResult> => {
+    if (!deps.downloadList) return fail('unsupported', 'Open ClipSave and paste this list there.');
+    const settings = await deps.getSettings();
+    if (settings.saveToGallery && !(await deps.hasGalleryPermission().catch(() => false))) {
+      return fail('permission', 'Open ClipSave once and allow access to your gallery, then share the link again.');
+    }
+    deps.warmBackend().catch(() => {});
+    try {
+      const count = await deps.downloadList(listUrl, preferredQualityFor(settings, platform));
+      await deps.notifyListStarted?.(count).catch(() => {});
+      return { ok: true, listCount: count };
+    } catch (err) {
+      const message = (err as { message?: string } | null)?.message;
+      return fail('resolve_failed', message || 'Could not open this list. Make sure it is public.');
+    }
+  };
+
   const list = detectPlaylist(url);
-  if (list && !list.hasVideo) {
-    return fail('unsupported', 'This link is a list of videos. Open ClipSave and paste it there to choose which to save.');
-  }
+  if (list && !list.hasVideo) return downloadWholeList(list.url, list.platform);
 
   const validation = deps.validateUrl(url);
   if (!validation.isValid || !validation.normalizedUrl) {
@@ -70,7 +93,15 @@ export async function runQuickDownload(
   try {
     media = await deps.resolve(validation.normalizedUrl);
   } catch (err) {
-    const { message, isRetryable } = (err ?? {}) as { message?: string; isRetryable?: boolean };
+    const { code, message, isRetryable } = (err ?? {}) as {
+      code?: string;
+      message?: string;
+      isRetryable?: boolean;
+    };
+    // A short link gives nothing away; the server says when it leads to a collection.
+    if (code === 'IS_PLAYLIST') {
+      return downloadWholeList(validation.normalizedUrl, validation.platform as ResolvedMedia['platform']);
+    }
     if (isRetryable && deps.queueForRetry) {
       const platform = validation.platform as ResolvedMedia['platform'];
       await deps.queueForRetry(validation.normalizedUrl, platform, preferredQualityFor(settings, platform));

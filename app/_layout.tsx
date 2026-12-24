@@ -11,6 +11,7 @@ import { checkAndWarmBackend } from '../src/services/apiClient';
 import { resumeWaitingDownloads } from '../src/services/downloadEngine';
 import { keepQueueRunningInBackground } from '../src/services/queueRunner';
 import { syncShareMode } from '../src/services/shareIntent';
+import { ensureNotificationChannel, requestNotificationPermissions } from '../src/services/notificationManager';
 import { LaunchAnimation, shouldShowLaunchScreen } from '../src/components/LaunchAnimation';
 import { useReducedMotion } from '../src/theme/motion';
 
@@ -35,8 +36,12 @@ function RootNavigation() {
         // One-shot silent pre-warm on app launch (boots sleeping backend in parallel)
         checkAndWarmBackend().catch(() => {});
 
-        // Proactively request Gallery permissions upon launch so downloads save seamlessly
-        ensureMediaLibraryPermissions().catch(() => {});
+        // Ask for gallery, then notifications, one after the other so both prompts appear.
+        // The channel comes first: Android 13+ shows no notification prompt without one.
+        ensureMediaLibraryPermissions()
+          .then(() => ensureNotificationChannel())
+          .then(() => requestNotificationPermissions())
+          .catch(() => {});
 
         const [settings] = await Promise.all([
           getSettings(),

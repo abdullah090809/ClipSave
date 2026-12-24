@@ -52,12 +52,28 @@ function makeDeps(overrides: Partial<QuickDownloadDeps> & { settings?: Partial<A
 }
 
 describe('runQuickDownload', () => {
-  test('a shared playlist is not downloaded without choosing videos first', async () => {
-    const { deps, calls, failures } = makeDeps();
+  test('a shared playlist is downloaded whole', async () => {
+    const lists: string[] = [];
+    const { deps, calls, failures } = makeDeps({
+      downloadList: async (url) => { lists.push(url); return 3; },
+    });
     const result = await runQuickDownload('https://www.youtube.com/playlist?list=PLabc123', deps);
-    expect(result).toMatchObject({ ok: false, reason: 'unsupported' });
-    expect(calls).toEqual([]);
-    expect(failures[0]).toContain('Open ClipSave');
+    expect(result).toEqual({ ok: true, listCount: 3 });
+    expect(lists).toEqual(['https://www.youtube.com/playlist?list=PLabc123']);
+    expect(calls).not.toContain('resolve');
+    expect(failures).toEqual([]);
+  });
+
+  test('a short link that turns out to be a collection is downloaded whole', async () => {
+    const lists: string[] = [];
+    const { deps, failures } = makeDeps({
+      resolve: async () => { throw { code: 'IS_PLAYLIST', message: 'This is a list.', isRetryable: false }; },
+      downloadList: async (url) => { lists.push(url); return 5; },
+    });
+    const result = await runQuickDownload('https://vt.tiktok.com/ZSGEjsMbQ/', deps);
+    expect(result).toEqual({ ok: true, listCount: 5 });
+    expect(lists).toHaveLength(1);
+    expect(failures).toEqual([]);
   });
 
   test('downloads the quality asked for and wakes the server before resolving', async () => {

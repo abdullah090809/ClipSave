@@ -1,8 +1,8 @@
 import * as MediaLibrary from 'expo-media-library';
 import { checkAndWarmBackend, resolveMediaUrl } from './apiClient';
-import { startDownload, queueLinkForRetry } from './downloadEngine';
+import { startDownload, queueLinkForRetry, queueWholeList } from './downloadEngine';
 import { extractSharedUrl } from './shareIntent';
-import { notifyQuickDownloadFailed } from './notificationManager';
+import { notifyQuickDownloadFailed, notifyListStarted } from './notificationManager';
 import { runQuickDownload, QuickDownloadDeps, QuickDownloadResult } from './quickDownloadCore';
 import { getSettings } from '../storage/settingsStore';
 import { getQueue, isQueueLoaded, loadQueueFromStorage, subscribeQueue } from '../storage/queueStore';
@@ -69,6 +69,18 @@ export async function quickDownloadFromSharedText(
   return runQuickDownload(sharedText, {
     ...realDeps,
     startDownload: (media) => startDownload(media, shareId),
+    downloadList: async (url, quality) => {
+      // The server may still be waking up, so a temporary failure gets two more tries.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await queueWholeList(url, quality, shareId);
+        } catch (error) {
+          if (!(error as { isRetryable?: boolean } | null)?.isRetryable || attempt >= 3) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 30000 * attempt));
+        }
+      }
+    },
+    notifyListStarted,
     queueForRetry: (url, platform, quality) => queueLinkForRetry(url, platform, quality, shareId),
   });
 }

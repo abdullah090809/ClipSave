@@ -183,6 +183,24 @@ export async function notifyQuickDownloadFailed(message: string): Promise<void> 
   }
 }
 
+export async function notifyListStarted(count: number): Promise<void> {
+  await ensureNotificationChannel();
+  try {
+    await Notifications.scheduleNotificationAsync({
+      identifier: `list_started_${Date.now()}`,
+      content: {
+        title: 'ClipSave — Downloading list',
+        body: `${count} ${count === 1 ? 'video' : 'videos'} added to the queue.`,
+        categoryIdentifier: 'downloads',
+        sound: false,
+      },
+      trigger: null,
+    });
+  } catch {
+    // Ignore notification failures
+  }
+}
+
 export async function dismissDownloadNotification(jobId: string): Promise<void> {
   lastNotificationUpdate.delete(jobId);
   activeDownloadsCount = Math.max(0, activeDownloadsCount - 1);
