@@ -137,6 +137,7 @@ function nextWaitingJob(): DownloadJob | undefined {
   let next: DownloadJob | undefined;
   for (const job of getQueue()) {
     if (job.state !== 'QUEUED' || claimedSlots.has(job.id)) continue;
+    if (job.retryAt && job.retryAt > Date.now()) continue;
     if (!next || job.createdAt <= next.createdAt) next = job;
   }
   return next;
@@ -183,6 +184,80 @@ async function runWaitingJob(waiting: DownloadJob): Promise<void> {
   await executeDownloadStream(job.id, job.media.mediaUrl, tempPath, safeName, canResume);
 }
 
+/** How long to wait before each automatic retry of a failed job. */
+export const RETRY_DELAYS_MS = [30_000, 2 * 60_000, 5 * 60_000, 10 * 60_000, 30 * 60_000];
+
+/**
+ * Records a failed download. If waiting could help, the job goes back in line with a time to try
+ * again (saved with the queue, so it survives the app being closed). Otherwise it is marked failed.
+ */
+function failJob(jobId: string, updates: Partial<DownloadJob>, permanent: boolean = false): void {
+  const job = getQueue().find((j) => j.id === jobId);
+  if (!job) return;
+  const used = job.autoRetries ?? 0;
+  const delay = RETRY_DELAYS_MS[used];
+  if (permanent || !updates.isRetryable || delay === undefined) {
+    updateJobInQueue(jobId, { ...updates, state: 'FAILED', retryAt: undefined });
+    return;
+  }
+  // On-device YouTube parts stay good; anything else starts again with a fresh link.
+  const bytes = updates.bytesDownloaded ?? job.bytesDownloaded;
+  const continues = job.media.platform === 'youtube' && isResumeSupported(job) && bytes > 0;
+  updateJobInQueue(jobId, {
+    ...updates,
+    state: 'QUEUED',
+    media: continues ? job.media : { ...job.media, needsResolve: true },
+    bytesDownloaded: continues ? bytes : 0,
+    supportsResume: continues,
+    speedBytesPerSecond: 0,
+    autoRetries: used + 1,
+    retryAt: Date.now() + delay,
+    statusMessage: `Failed. Trying again automatically (${used + 1} of ${RETRY_DELAYS_MS.length})...`,
+  });
+}
+
+/**
+ * Queues a shared link whose first lookup failed, so it is retried like any other download
+ * instead of being lost.
+ */
+export async function queueLinkForRetry(
+  url: string,
+  platform: ResolvedMedia['platform'],
+  quality: string,
+  shareId?: string
+): Promise<void> {
+  await ensureTempDirectory();
+  const id = `job_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const now = new Date().toISOString();
+  addJobToQueue({
+    id,
+    sourceUrl: url,
+    media: {
+      id,
+      sourceUrl: url,
+      platform,
+      title: 'Shared video',
+      author: 'Unknown creator',
+      mediaUrl: '',
+      format: quality === 'audio' ? 'mp3' : 'mp4',
+      quality,
+      isCleanSourceVerified: false,
+      needsResolve: true,
+    },
+    state: 'QUEUED',
+    bytesDownloaded: 0,
+    statusMessage: 'Could not get the link yet. Trying again automatically...',
+    retryCount: 0,
+    autoRetries: 1,
+    retryAt: Date.now() + (RETRY_DELAYS_MS[0] as number),
+    supportsResume: false,
+    shareId,
+    tempFilePath: `${DOWNLOADS_TEMP_DIR}${id}.tmp`,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
 /** Continues jobs that were still waiting when the app was closed. */
 export async function resumeWaitingDownloads(): Promise<void> {
   if (!nextWaitingJob()) return;
@@ -220,7 +295,9 @@ async function lookUpDownloadLink(jobId: string): Promise<DownloadJob | null> {
     try {
       const found = await resolveMediaUrl(job.media.sourceUrl);
       if (!current()) return null;
-      const format = pickFormatForPreference(found.availableFormats, job.media.batchQuality);
+      const wanted =
+        job.media.batchQuality ?? (/^(mp3|m4a)$/i.test(job.media.format) ? 'audio' : job.media.quality);
+      const format = pickFormatForPreference(found.availableFormats, wanted);
       const media: ResolvedMedia = {
         ...found,
         ...(format
@@ -252,12 +329,15 @@ async function lookUpDownloadLink(jobId: string): Promise<DownloadJob | null> {
         await waitWhileCurrent(LOOKUP_RETRY_WAIT_MS * attempt);
         continue;
       }
-      updateJobInQueue(jobId, {
-        state: 'FAILED',
-        statusMessage: 'Could not get this video',
-        errorMessage: err?.message || 'This video could not be opened. It may be private or deleted.',
-        isRetryable: true,
-      });
+      failJob(
+        jobId,
+        {
+          statusMessage: 'Could not get this video',
+          errorMessage: err?.message || 'This video could not be opened. It may be private or deleted.',
+          isRetryable: true,
+        },
+        err?.isRetryable === false
+      );
       return null;
     }
   }
@@ -317,7 +397,7 @@ export async function startBatchDownload(
   return jobs.length;
 }
 
-export async function startDownload(media: ResolvedMedia): Promise<string> {
+export async function startDownload(media: ResolvedMedia, shareId?: string): Promise<string> {
   await ensureTempDirectory();
   // Request media library and notification permissions upfront while user gesture is active
   await ensureMediaLibraryPermissions().catch(() => {});
@@ -346,6 +426,7 @@ export async function startDownload(media: ResolvedMedia): Promise<string> {
     statusMessage: isSlotAvailable ? 'Connecting to media server...' : 'Waiting in queue...',
     retryCount: 0,
     supportsResume: canResume,
+    shareId,
     tempFilePath: tempPath,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -562,13 +643,16 @@ async function runYouTubeChunkedDownload(
       return;
     }
     // The bytes already saved are good, so keep them: Retry continues from there.
-    updateJobInQueue(jobId, {
-      state: 'FAILED',
-      statusMessage: 'Download failed',
-      errorMessage: err?.message || 'Download was interrupted. Please retry.',
-      isRetryable: true,
-      supportsResume: true,
-    });
+    failJob(
+      jobId,
+      {
+        statusMessage: 'Download failed',
+        errorMessage: err?.message || 'Download was interrupted. Please retry.',
+        isRetryable: true,
+        supportsResume: true,
+      },
+      !isAutoRetryable(err)
+    );
     processNextQueuedJob().catch(() => {});
     return;
   }
@@ -729,13 +813,18 @@ async function runYouTubeAdaptiveDownload(
       // Ignore
     }
     const detail = err?.message || 'Download was interrupted. Please retry.';
-    updateJobInQueue(jobId, {
-      state: 'FAILED',
-      statusMessage: phase === 'join' ? 'Could not join video and sound' : 'Download failed',
-      errorMessage: phase === 'join' ? `Could not join video and sound: ${detail}` : detail,
-      isRetryable: true,
-      supportsResume: phase === 'download',
-    });
+    failJob(
+      jobId,
+      {
+        statusMessage: phase === 'join' ? 'Could not join video and sound' : 'Download failed',
+        errorMessage: phase === 'join' ? `Could not join video and sound: ${detail}` : detail,
+        isRetryable: true,
+        supportsResume: phase === 'download',
+        // A failed join threw the parts away, so the next try starts from zero.
+        ...(phase === 'join' ? { bytesDownloaded: 0 } : {}),
+      },
+      phase === 'download' && !isAutoRetryable(err)
+    );
     processNextQueuedJob().catch(() => {});
     return;
   }
@@ -955,8 +1044,7 @@ async function executeDownloadStream(
         partialBytes = 0;
       }
 
-      updateJobInQueue(jobId, {
-        state: 'FAILED',
+      failJob(jobId, {
         bytesDownloaded: canResume && partialBytes > 0 ? partialBytes : (currentJob?.bytesDownloaded || 0),
         statusMessage: canResume && partialBytes > 0 ? 'Download interrupted. Tap to resume.' : 'Download failed',
         errorMessage: `Server returned HTTP status ${result?.status ?? 'unknown'}.`,
@@ -1031,8 +1119,7 @@ async function executeDownloadStream(
       savedBytes = 0;
     }
 
-    updateJobInQueue(jobId, {
-      state: 'FAILED',
+    failJob(jobId, {
       bytesDownloaded: savedBytes > 0 ? savedBytes : (jobAfterError?.bytesDownloaded || 0),
       statusMessage: canResume && savedBytes > 0
         ? 'Connection interrupted. Tap Retry to resume.'
@@ -1072,8 +1159,7 @@ async function executeResumeStream(
 
     if (!result || (result.status !== 200 && result.status !== 206)) {
       activeDownloadSessions.delete(jobId);
-      updateJobInQueue(jobId, {
-        state: 'FAILED',
+      failJob(jobId, {
         statusMessage: 'Download failed',
         errorMessage: `Server returned HTTP status ${result?.status ?? 'unknown'}.`,
         isRetryable: true,
@@ -1090,8 +1176,7 @@ async function executeResumeStream(
       return;
     }
     activeDownloadSessions.delete(jobId);
-    updateJobInQueue(jobId, {
-      state: 'FAILED',
+    failJob(jobId, {
       statusMessage: 'Download error',
       errorMessage: err?.message || 'An unexpected error occurred during resumed download.',
       isRetryable: true,
@@ -1129,7 +1214,7 @@ export async function resumeDownload(jobId: string): Promise<boolean> {
   if (!job) return false;
 
   if (job.media.needsResolve) {
-    updateJobInQueue(jobId, { state: 'QUEUED', statusMessage: 'Waiting in queue...', errorMessage: undefined });
+    updateJobInQueue(jobId, { state: 'QUEUED', statusMessage: 'Waiting in queue...', errorMessage: undefined, retryAt: undefined });
     processNextQueuedJob().catch(() => {});
     return true;
   }
@@ -1235,7 +1320,10 @@ export async function removeAllDownloadJobs(): Promise<void> {
 export async function retryDownload(jobId: string, automatic: boolean = false): Promise<void> {
   const job = getQueue().find((j) => j.id === jobId);
   if (!job) return;
-  if (!automatic) autoRetryCounts.delete(jobId);
+  if (!automatic) {
+    autoRetryCounts.delete(jobId);
+    updateJobInQueue(jobId, { autoRetries: 0, interruptions: 0, retryAt: undefined });
+  }
 
   const settings = await getSettings();
   const maxConcurrency = Math.max(1, settings.maxConcurrentDownloads || 2);

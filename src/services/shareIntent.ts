@@ -9,6 +9,9 @@ interface ClipSaveShareNative {
   getInitialSharedText(): string | null;
   /** Tells the Android share receiver what to do with shared links. Missing in older builds. */
   setShareMode?(mode: string): void;
+  startQueueService?(): boolean;
+  isBatteryUnrestricted?(): boolean;
+  openBatterySettings?(): void;
   addListener(eventName: 'onSharedText', listener: (event: { text?: string }) => void): { remove(): void };
 }
 
@@ -74,5 +77,31 @@ export function syncShareMode(mode: 'background' | 'open'): void {
     getNative()?.setShareMode?.(mode);
   } catch {
     // older build without the share receiver: nothing to tell
+  }
+}
+
+/** Starts the Android service that keeps downloads going after the person leaves ClipSave. */
+export function startQueueService(): void {
+  try {
+    getNative()?.startQueueService?.();
+  } catch {
+    // older build, or Android refused because the app is in the background
+  }
+}
+
+/** True or false on Android builds that can tell; null where the question does not apply. */
+export function isBatteryUnrestricted(): boolean | null {
+  try {
+    return getNative()?.isBatteryUnrestricted?.() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function openBatterySettings(): void {
+  try {
+    getNative()?.openBatterySettings?.();
+  } catch {
+    // no such screen on this phone
   }
 }

@@ -29,19 +29,29 @@ class ShareDownloadService : HeadlessJsTaskService() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     // Must happen within a few seconds of startForegroundService().
-    enterForeground()
+    try {
+      enterForeground()
+    } catch (e: Throwable) {
+      // Android can refuse when it restarts the service while the app is in the background.
+      Log.w(TAG, "Could not enter the foreground", e)
+      stopSelf()
+      return START_NOT_STICKY
+    }
+    if (flags and START_FLAG_REDELIVERY != 0) intent?.putExtra(EXTRA_REDELIVERED, true)
     return super.onStartCommand(intent, flags, startId)
   }
 
   override fun getTaskConfig(intent: Intent?): HeadlessJsTaskConfig? {
     val text = intent?.getStringExtra(EXTRA_TEXT)
-    if (text.isNullOrBlank()) {
+    if (text.isNullOrBlank() && intent?.action != ACTION_RUN_QUEUE) {
       stopWhenIdle()
       return null
     }
     runningTasks.incrementAndGet()
     val data = Arguments.createMap()
-    data.putString("text", text)
+    if (!text.isNullOrBlank()) data.putString("text", text)
+    intent?.getStringExtra(EXTRA_SHARE_ID)?.let { data.putString("shareId", it) }
+    data.putBoolean("redelivered", intent?.getBooleanExtra(EXTRA_REDELIVERED, false) == true)
     // timeout 0: no limit here. The JavaScript side gives up on a download by itself after a while.
     return HeadlessJsTaskConfig(TASK_NAME, data, 0, true)
   }
@@ -50,6 +60,11 @@ class ShareDownloadService : HeadlessJsTaskService() {
     // Not calling super: it would stop the service even if another shared link is still downloading.
     runningTasks.decrementAndGet()
     stopWhenIdle()
+  }
+
+  /** Android 15 ends this kind of service after its daily time limit; not stopping would crash. */
+  override fun onTimeout(startId: Int, fgsType: Int) {
+    stopSelf()
   }
 
   override fun onDestroy() {
@@ -98,18 +113,22 @@ class ShareDownloadService : HeadlessJsTaskService() {
       startForeground(NOTIFICATION_ID, notification)
     }
 
-    if (wakeLock == null) {
+    if (wakeLock?.isHeld != true) {
       val power = getSystemService(Context.POWER_SERVICE) as PowerManager
       val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ClipSave:ShareDownload")
       lock.setReferenceCounted(false)
       // Released when the service stops; the timeout is only a safety net.
-      lock.acquire(60L * 60L * 1000L)
+      lock.acquire(6L * 60L * 60L * 1000L)
       wakeLock = lock
     }
   }
 
   companion object {
     const val EXTRA_TEXT = "text"
+    const val EXTRA_SHARE_ID = "shareId"
+    private const val EXTRA_REDELIVERED = "redelivered"
+    /** Start with no link, only to keep the download queue going. */
+    const val ACTION_RUN_QUEUE = "expo.modules.clipsavemuxer.RUN_QUEUE"
     /** Must match the name registered with AppRegistry.registerHeadlessTask in index.js. */
     const val TASK_NAME = "ClipSaveShareDownload"
     private const val CHANNEL_ID = "clipsave_background_downloads"

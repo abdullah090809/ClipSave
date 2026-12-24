@@ -1,6 +1,6 @@
 import * as MediaLibrary from 'expo-media-library';
 import { checkAndWarmBackend, resolveMediaUrl } from './apiClient';
-import { startDownload } from './downloadEngine';
+import { startDownload, queueLinkForRetry } from './downloadEngine';
 import { extractSharedUrl } from './shareIntent';
 import { notifyQuickDownloadFailed } from './notificationManager';
 import { runQuickDownload, QuickDownloadDeps, QuickDownloadResult } from './quickDownloadCore';
@@ -57,8 +57,18 @@ const realDeps: QuickDownloadDeps = {
  * Downloads the video in a link shared from another app, without any screen. Runs inside the
  * Android foreground service (see ShareDownloadService.kt), also when ClipSave was not running.
  */
-export async function quickDownloadFromSharedText(sharedText: string | null | undefined): Promise<QuickDownloadResult> {
+export async function quickDownloadFromSharedText(
+  sharedText: string | null | undefined,
+  shareId?: string,
+  redelivered?: boolean
+): Promise<QuickDownloadResult | null> {
   // A fresh background process has an empty queue; an already running app has loaded it.
   if (!isQueueLoaded()) await loadQueueFromStorage();
-  return runQuickDownload(sharedText, realDeps);
+  // Already in the queue from before Android restarted us: the queue looks after it.
+  if (redelivered && shareId && getQueue().some((j) => j.shareId === shareId)) return null;
+  return runQuickDownload(sharedText, {
+    ...realDeps,
+    startDownload: (media) => startDownload(media, shareId),
+    queueForRetry: (url, platform, quality) => queueLinkForRetry(url, platform, quality, shareId),
+  });
 }

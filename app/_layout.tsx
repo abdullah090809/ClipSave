@@ -9,6 +9,7 @@ import { cleanOrphanedTempFiles, ensureMediaLibraryPermissions } from '../src/se
 import { getSettings } from '../src/storage/settingsStore';
 import { checkAndWarmBackend } from '../src/services/apiClient';
 import { resumeWaitingDownloads } from '../src/services/downloadEngine';
+import { keepQueueRunningInBackground } from '../src/services/queueRunner';
 import { syncShareMode } from '../src/services/shareIntent';
 import { LaunchAnimation, shouldShowLaunchScreen } from '../src/components/LaunchAnimation';
 import { useReducedMotion } from '../src/theme/motion';
@@ -54,6 +55,7 @@ function RootNavigation() {
       }
     }
     initialize();
+    return keepQueueRunningInBackground();
   }, []);
 
   const hideSystemSplash = () => {

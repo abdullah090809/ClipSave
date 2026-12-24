@@ -15,6 +15,8 @@ let notifyTimeout: ReturnType<typeof setTimeout> | null = null;
 let lastNotifyTime = 0;
 const NOTIFY_THROTTLE_MS = 120; // Max ~8 UI updates/sec during high-speed byte streaming
 const PERSIST_THROTTLE_MS = 1000; // Persist to AsyncStorage at most once per second for byte progress
+/** A job that keeps getting cut off stops restarting by itself after this many times. */
+const MAX_INTERRUPTIONS = 5;
 
 export const subscribeQueue = (listener: QueueListener): (() => void) => {
   listeners.add(listener);
@@ -92,8 +94,26 @@ export const loadQueueFromStorage = async (): Promise<DownloadJob[]> => {
       const raw = await AsyncStorage.getItem(QUEUE_KEY);
       if (raw) {
         const parsed: DownloadJob[] = JSON.parse(raw);
-        // Process death reconciliation: any job left in DOWNLOADING or FINALIZING becomes INTERRUPTED/FAILED
+        // Process death reconciliation: an interrupted download goes back in line by itself. One cut off
+        // while saving is left for the user, because saving again could put it in the gallery twice.
         memoryJobs = parsed.map((job) => {
+          const interruptions = job.interruptions ?? 0;
+          if (job.state === 'DOWNLOADING' && interruptions < MAX_INTERRUPTIONS) {
+            // On-device YouTube downloads continue from their part files; others need a fresh link.
+            const continues =
+              job.media.platform === 'youtube' &&
+              job.media.format !== 'mp3' &&
+              job.bytesDownloaded > 0 &&
+              /googlevideo\.com/i.test(String(job.media.mediaUrl ?? ''));
+            return {
+              ...job,
+              state: 'QUEUED' as DownloadState,
+              media: continues ? job.media : { ...job.media, needsResolve: true },
+              bytesDownloaded: continues ? job.bytesDownloaded : 0,
+              interruptions: interruptions + 1,
+              statusMessage: 'Waiting to continue...',
+            };
+          }
           if (job.state === 'DOWNLOADING' || job.state === 'FINALIZING') {
             return {
               ...job,

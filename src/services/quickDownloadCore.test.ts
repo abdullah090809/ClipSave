@@ -156,3 +156,31 @@ describe('runQuickDownload', () => {
     expect(failures).toEqual([]);
   });
 });
+
+describe('a lookup that fails', () => {
+  const failing = (isRetryable: boolean) => async () => {
+    throw { message: 'Server did not answer.', isRetryable };
+  };
+
+  test('is kept for later when waiting could help', async () => {
+    const queued: string[] = [];
+    const { deps } = makeDeps({
+      resolve: failing(true),
+      queueForRetry: async (url, _platform, quality) => { queued.push(`${url} ${quality}`); },
+    });
+    const result = await runQuickDownload(TIKTOK, deps);
+    expect(result.ok === false && result.message).toContain('keep trying');
+    expect(queued).toHaveLength(1);
+  });
+
+  test('is not kept when the video cannot be had', async () => {
+    const queued: string[] = [];
+    const { deps, failures } = makeDeps({
+      resolve: failing(false),
+      queueForRetry: async (url) => { queued.push(url); },
+    });
+    await runQuickDownload(TIKTOK, deps);
+    expect(queued).toEqual([]);
+    expect(failures).toEqual(['Server did not answer.']);
+  });
+});

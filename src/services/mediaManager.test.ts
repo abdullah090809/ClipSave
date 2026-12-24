@@ -428,9 +428,9 @@ describe('mediaManager', () => {
     // Reconcile on startup
     const loadedQueue = await loadQueueFromStorage();
     const reconciledJob = loadedQueue.find((j) => j.id === 'job_startup_interrupted');
-    expect(reconciledJob?.state).toBe('FAILED');
-    expect(reconciledJob?.isRetryable).toBe(true);
-    expect(reconciledJob?.statusMessage).toContain('Interrupted');
+    expect(reconciledJob?.state).toBe('QUEUED');
+    expect(reconciledJob?.interruptions).toBe(1);
+    expect(reconciledJob?.media.needsResolve).toBe(true);
 
     // On disk: the interrupted job's temp file + an unreferenced stray file
     (FileSystem.readDirectoryAsync as jest.Mock).mockResolvedValueOnce([

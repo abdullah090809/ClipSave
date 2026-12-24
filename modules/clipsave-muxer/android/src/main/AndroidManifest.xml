@@ -1,5 +1,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <application>
+    <!-- Declares the share shortcut. Android reads this from the launcher activity; merged into it. -->
+    <activity android:name="${applicationId}.MainActivity">
+      <meta-data
+        android:name="android.app.shortcuts"
+        android:resource="@xml/clipsave_share_targets" />
+    </activity>
+
     <!-- "ClipSave" in other apps' share sheets. No screen: starts the background download and closes. -->
     <activity
       android:name="expo.modules.clipsavemuxer.ShareReceiverActivity"

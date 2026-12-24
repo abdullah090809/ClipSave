@@ -96,6 +96,14 @@ export interface DownloadJob {
   supportsResume: boolean;
   tempFilePath?: string | undefined;
   finalFileUri?: string | undefined;
+  /** Automatic retries used so far. Pressing Retry resets it. */
+  autoRetries?: number | undefined;
+  /** A queued job does not start before this time (ms since 1970). Set while waiting to retry. */
+  retryAt?: number | undefined;
+  /** Times the app was closed by Android while this job was downloading. */
+  interruptions?: number | undefined;
+  /** The share this job came from, so a re-delivered share is not downloaded twice. */
+  shareId?: string | undefined;
   createdAt: string;
   updatedAt: string;
 }

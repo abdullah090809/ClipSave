@@ -22,7 +22,7 @@ import {
   SNAPDEPLOY_BACKEND_URL,
 } from '../../src/storage/settingsStore';
 import { cleanOrphanedTempFiles } from '../../src/services/mediaManager';
-import { syncShareMode } from '../../src/services/shareIntent';
+import { syncShareMode, isBatteryUnrestricted, openBatterySettings } from '../../src/services/shareIntent';
 import { QUALITY_CHOICES, QUICK_PLATFORMS } from '../../src/utils/qualityPreference';
 import { clearHistoryAndFiles, getHistory } from '../../src/storage/historyStore';
 import { formatBytes } from '../../src/utils/formatters';
@@ -425,6 +425,20 @@ export default function SettingsScreen() {
                 thumbColor="#FFFFFF"
               />
             </View>
+
+            {/* Some phones stop background work unless the app is exempt from battery saving. */}
+            {isBatteryUnrestricted() === false && (
+              <Pressable onPress={openBatterySettings} accessibilityRole="button">
+                <View style={styles.settingTextCol}>
+                  <Text style={[typography.bodyMedium, { color: colors.primary, fontWeight: '600' }]}>
+                    Allow background downloads
+                  </Text>
+                  <Text style={[typography.caption, { color: colors.textMuted }]}>
+                    Your phone may stop downloads to save battery. Tap, find ClipSave and turn optimisation off.
+                  </Text>
+                </View>
+              </Pressable>
+            )}
 
             <View style={[styles.rowDivider, { backgroundColor: colors.outlineVariant }]} />
 

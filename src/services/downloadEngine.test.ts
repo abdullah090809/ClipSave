@@ -158,7 +158,7 @@ describe('downloadEngine', () => {
     expect(retriedJob?.state).toBe('COMPLETED');
   });
 
-  test('UT-DL-06: server HTTP error sets state to FAILED with retryable flag', async () => {
+  test('UT-DL-06: server HTTP error puts the job back in line to retry later', async () => {
     (FileSystem.createDownloadResumable as jest.Mock).mockReturnValueOnce({
       downloadAsync: jest.fn(async () => ({ status: 503, uri: '' })),
       pauseAsync: jest.fn(),
@@ -170,9 +170,12 @@ describe('downloadEngine', () => {
     await new Promise((r) => setTimeout(r, 50));
 
     const failedJob = getQueue().find((j) => j.id === jobId);
-    expect(failedJob?.state).toBe('FAILED');
-    expect(failedJob?.isRetryable).toBe(true);
+    expect(failedJob?.state).toBe('QUEUED');
+    expect(failedJob?.autoRetries).toBe(1);
+    expect(failedJob?.retryAt).toBeGreaterThan(Date.now());
+    expect(failedJob?.media.needsResolve).toBe(true);
     expect(failedJob?.errorMessage).toContain('503');
+    await removeDownloadJob(jobId);
   });
 
   test('UT-DL-07: storage save failure marks job FAILED without retry', async () => {

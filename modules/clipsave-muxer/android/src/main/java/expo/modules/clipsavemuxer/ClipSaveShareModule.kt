@@ -1,6 +1,11 @@
 package expo.modules.clipsavemuxer
 
+import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.util.Log
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
@@ -17,6 +22,49 @@ class ClipSaveShareModule : Module() {
     Name("ClipSaveShare")
 
     Events("onSharedText")
+
+    OnCreate {
+      appContext.reactContext?.let { publishShareShortcut(it.applicationContext) }
+    }
+
+    // Keeps the download queue running after the person leaves the app.
+    Function("startQueueService") {
+      val context = appContext.reactContext?.applicationContext ?: return@Function false
+      try {
+        val service = Intent(context, ShareDownloadService::class.java)
+          .setAction(ShareDownloadService.ACTION_RUN_QUEUE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          context.startForegroundService(service)
+        } else {
+          context.startService(service)
+        }
+        true
+      } catch (e: Throwable) {
+        Log.w("ClipSaveShare", "Could not start the download service", e)
+        false
+      }
+    }
+
+    Function("isBatteryUnrestricted") {
+      val context = appContext.reactContext
+      if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+        true
+      } else {
+        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        power.isIgnoringBatteryOptimizations(context.packageName)
+      }
+    }
+
+    // Android's battery optimisation list; needs no extra permission.
+    Function("openBatterySettings") {
+      val context = appContext.reactContext
+      if (context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        context.startActivity(
+          Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+      }
+      Unit
+    }
 
     Function("getInitialSharedText") {
       readSharedText(appContext.currentActivity?.intent)

@@ -20,6 +20,8 @@ export interface QuickDownloadDeps {
   /** Resolves when the job completes, fails, is stopped, or the wait times out. */
   waitForJob(jobId: string): Promise<Pick<DownloadJob, 'state' | 'errorMessage' | 'statusMessage'> | null>;
   notifyFailure(message: string): Promise<void>;
+  /** Keeps a link whose lookup failed for a temporary reason, to try again later. */
+  queueForRetry?(url: string, platform: ResolvedMedia['platform'], quality: string): Promise<void>;
 }
 
 export type QuickDownloadFailure =
@@ -68,7 +70,14 @@ export async function runQuickDownload(
   try {
     media = await deps.resolve(validation.normalizedUrl);
   } catch (err) {
-    const message = (err as { message?: string } | null)?.message;
+    const { message, isRetryable } = (err ?? {}) as { message?: string; isRetryable?: boolean };
+    if (isRetryable && deps.queueForRetry) {
+      const platform = validation.platform as ResolvedMedia['platform'];
+      await deps.queueForRetry(validation.normalizedUrl, platform, preferredQualityFor(settings, platform));
+      const later = 'Could not get this video yet. ClipSave will keep trying.';
+      await deps.notifyFailure(later).catch(() => {});
+      return { ok: false, reason: 'resolve_failed', message: later };
+    }
     return fail('resolve_failed', message || 'Could not get this video. Make sure it is public and try again.');
   }
 
