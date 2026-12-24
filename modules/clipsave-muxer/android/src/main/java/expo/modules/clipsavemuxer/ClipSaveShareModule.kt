@@ -23,10 +23,6 @@ class ClipSaveShareModule : Module() {
 
     Events("onSharedText")
 
-    OnCreate {
-      appContext.reactContext?.let { publishShareShortcut(it.applicationContext) }
-    }
-
     // Keeps the download queue running after the person leaves the app.
     Function("startQueueService") {
       val context = appContext.reactContext?.applicationContext ?: return@Function false

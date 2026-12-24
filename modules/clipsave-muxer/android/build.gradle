@@ -21,6 +21,4 @@ dependencies {
   // ShareDownloadService extends React Native's HeadlessJsTaskService. The version comes from the
   // app's React Native Gradle plugin, the same way the other React Native libraries get it.
   compileOnly "com.facebook.react:react-android"
-  // Share-sheet shortcut (ShortcutManagerCompat).
-  implementation "androidx.core:core:1.13.1"
 }

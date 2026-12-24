@@ -40,8 +40,6 @@ class ShareReceiverActivity : Activity() {
   }
 
   private fun handleShare(shareIntent: Intent?) {
-    // Tells Android the shortcut was used, which helps it rank higher in the share sheet.
-    publishShareShortcut(applicationContext)
     val text = if (shareIntent?.action == Intent.ACTION_SEND) shareIntent.getStringExtra(Intent.EXTRA_TEXT) else null
     if (text.isNullOrBlank() || !text.contains("http", ignoreCase = true)) {
       Toast.makeText(applicationContext, "ClipSave: no video link found in what you shared", Toast.LENGTH_SHORT).show()
